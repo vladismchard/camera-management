@@ -64,3 +64,18 @@ class ImageStitcherTests(unittest.TestCase):
         self.assertIsNone(result)
         self.assertIn('позициях 2.', error)
         self.assertEqual(list(Path(self.output.name).glob('*.jpg')), [])
+
+    def test_fixed_camera_stitches_featureless_metal_from_capture_coordinates(self):
+        scene = np.full((229, 900, 3), 145, dtype=np.uint8)
+        ids = [self.stitcher.add_image(scene[:, x:x + 408], (900, 229, x, 0))
+               for x in (492, 0, 250)]
+        result, error = self.stitcher.stitch(ids, fixed_camera=True)
+        self.assertIsNotNone(result, error)
+        self.assertEqual(result.shape, scene.shape)
+
+    def test_fixed_camera_reports_gap_between_crops(self):
+        frame = np.full((200, 250, 3), 145, dtype=np.uint8)
+        ids = [self.stitcher.add_image(frame, (900, 200, x, 0)) for x in (0, 300)]
+        result, error = self.stitcher.stitch(ids, fixed_camera=True)
+        self.assertIsNone(result)
+        self.assertIn('позициях 2.', error)

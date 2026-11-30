@@ -1,93 +1,76 @@
-# backend/focus_detector.py
+import logging
+
 import cv2
 import numpy as np
-import logging
 
 logger = logging.getLogger(__name__)
 
+
 class FocusDetector:
+    MIN_SAMPLES = 5
+    MAX_SAMPLES = 50
+    AUTO_FRACTION = 0.65
+    AUTO_FLOOR = 1.0
+
     def __init__(self, base_threshold=100.0, sensitivity=1.0):
-        """
-        Args:
-            base_threshold: Базовый порог variance для определения фокуса
-            sensitivity: Множитель для адаптивного порога (0.1-1.5, 1.0 = 100%)
-        """
         self.base_threshold = base_threshold
         self.sensitivity = sensitivity
         self.variance_history = []
-        self.max_history = 50
+        self.last_check = None
 
     def set_threshold(self, base_threshold, sensitivity=None):
-        """Изменить порог фокуса"""
         self.base_threshold = base_threshold
-        if sensitivity is not None:
+        if sensitivity is not None and sensitivity != self.sensitivity:
             self.sensitivity = sensitivity
-        logger.info(f"Threshold updated: base={base_threshold}, sensitivity={sensitivity}")
+            self.clear_history()
+        self.last_check = None
 
     def get_threshold_config(self):
-        """Получить текущую конфигурацию порога"""
         return {
             'base_threshold': float(self.base_threshold),
-            'sensitivity': float(self.sensitivity)
+            'sensitivity': float(self.sensitivity),
+            'auto_threshold': self.sensitivity > 0,
         }
 
     def calculate_variance(self, frame):
-        """Вычислить variance of Laplacian для оценки фокуса"""
         gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
-        laplacian = cv2.Laplacian(gray, cv2.CV_64F)
-        variance = laplacian.var()
-        return variance
+        return cv2.Laplacian(gray, cv2.CV_64F).var()
 
     def check_focus(self, frame):
-        """Проверить фокус кадра"""
-        variance = self.calculate_variance(frame)
-        
-        
-        self.variance_history.append(variance)
-        if len(self.variance_history) > self.max_history:
-            self.variance_history.pop(0)
-        
-        if self.sensitivity <= 0:
-            adaptive_threshold = self.base_threshold
-        elif len(self.variance_history) >= 5:
-            # АДАПТИВНЫЙ РЕЖИМ
-            avg_variance = np.mean(self.variance_history)
-            adaptive_threshold = max(self.base_threshold, avg_variance * self.sensitivity)
+        variance = float(self.calculate_variance(frame))
+        history = self.variance_history
+        auto = self.sensitivity > 0
+        calibrating = auto and len(history) < self.MIN_SAMPLES
+        if auto and not calibrating:
+            threshold = max(self.AUTO_FLOOR, float(np.percentile(history, 90)) * self.AUTO_FRACTION)
         else:
-            adaptive_threshold = self.base_threshold
-        
-        is_focused = variance > adaptive_threshold
-        
-        return {
-            'variance': float(variance),
-            'is_focused': bool(is_focused),
-            'adaptive_threshold': float(adaptive_threshold),
-            'avg_variance': float(np.mean(self.variance_history)) if self.variance_history else 0.0
+            threshold = None if calibrating else float(self.base_threshold)
+
+        history.append(variance)
+        if len(history) > self.MAX_SAMPLES:
+            history.pop(0)
+        self.last_check = {
+            'variance': variance,
+            'is_focused': threshold is not None and variance > threshold,
+            'adaptive_threshold': threshold,
+            'calibrating': calibrating,
+            'avg_variance': float(np.mean(history)),
         }
+        return self.last_check
 
     def get_metrics(self):
-        """Получить текущие метрики"""
-        current_variance = self.variance_history[-1] if self.variance_history else 0.0
-        avg_variance = np.mean(self.variance_history) if self.variance_history else 0.0
-        
-        adaptive_threshold = max(
-            self.base_threshold,
-            avg_variance * self.sensitivity
-        ) if len(self.variance_history) >= 5 else self.base_threshold
-        
-        is_focused = current_variance > adaptive_threshold
-        
+        result = self.last_check
         return {
-            'current_variance': float(current_variance),
-            'avg_variance': float(avg_variance),
-            'adaptive_threshold': float(adaptive_threshold),
-            'base_threshold': float(self.base_threshold),
-            'sensitivity': float(self.sensitivity),
-            'is_focused': bool(is_focused),
+            **self.get_threshold_config(),
+            'current_variance': result['variance'] if result else 0.0,
+            'avg_variance': result['avg_variance'] if result else 0.0,
+            'adaptive_threshold': result['adaptive_threshold'] if result else self.base_threshold,
+            'is_focused': result['is_focused'] if result else False,
+            'calibrating': result['calibrating'] if result else self.sensitivity > 0,
             'history_size': len(self.variance_history),
-            'history': [float(v) for v in self.variance_history[-20:]]
+            'history': self.variance_history[-20:],
         }
 
     def clear_history(self):
-        """Очистить историю variance"""
         self.variance_history.clear()
+        self.last_check = None

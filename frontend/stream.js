@@ -22,6 +22,9 @@ class CameraWorkbench {
         ui.autoFocusMode?.addEventListener('change', () => {
             this.saveFocusSettings('/focus/mode', { auto_mode: ui.autoFocusMode.checked });
         });
+        ui.autoThresholdMode?.addEventListener('change', () => {
+            this.saveFocusSettings('/focus/threshold', { auto_threshold: ui.autoThresholdMode.checked });
+        });
         ui.toStitch?.addEventListener('click', event => {
             if (ui.toStitch.getAttribute('aria-disabled') === 'true') event.preventDefault();
         });
@@ -110,12 +113,13 @@ class CameraWorkbench {
         if (ui.stitchBtn) ui.stitchBtn.disabled = this.stitching || this.editingFrames || this.selectedFrames().length < 2;
     }
 
-    showFocus(focused, variance, threshold) {
+    showFocus(focused, variance, threshold, calibrating = false) {
         const ui = this.ui;
-        ui.focusStatus.textContent = focused === undefined ? 'Резкость не проверена' : focused ? 'Резко' : 'Размыто';
-        ui.focusStatus.dataset.focus = focused === undefined ? '' : String(focused);
+        ui.focusStatus.textContent = calibrating ? 'Настраивается автопорог' :
+            focused === undefined ? 'Резкость не проверена' : focused ? 'Резко' : 'Размыто';
+        ui.focusStatus.dataset.focus = calibrating || focused === undefined ? '' : String(focused);
         ui.variance.textContent = variance === undefined ? '—' : variance.toFixed(2);
-        ui.threshold.textContent = threshold === undefined ? '—' : threshold.toFixed(2);
+        ui.threshold.textContent = threshold == null ? '—' : threshold.toFixed(2);
     }
 
     async inspect(capture) {
@@ -128,14 +132,16 @@ class CameraWorkbench {
             const data = await this.request(capture ? '/capture' : '/focus/check', 'POST');
             if (capture) {
                 const accepted = data.status === 'success';
-                this.showFocus(accepted, data.variance, data.threshold);
+                const calibrating = data.reason === 'calibrating';
+                this.showFocus(accepted, data.variance, data.threshold, calibrating);
                 if (accepted) {
                     this.frames.push(data.frame_id);
                     this.renderFrames();
                 }
-                ui.cameraMessage.textContent = accepted ? 'Кадр добавлен в подборку.' : 'Кадр размыт. Поправьте фокус и снимите ещё раз.';
+                ui.cameraMessage.textContent = accepted ? 'Кадр добавлен в подборку.' :
+                    calibrating ? 'Подождите, пока рассчитается автопорог.' : 'Кадр размыт. Поправьте фокус и снимите ещё раз.';
             } else {
-                this.showFocus(data.is_focused, data.variance, data.adaptive_threshold);
+                this.showFocus(data.is_focused, data.variance, data.adaptive_threshold, data.calibrating);
                 ui.cameraMessage.textContent = '';
             }
         } catch (error) {
@@ -153,15 +159,19 @@ class CameraWorkbench {
             this.ui.autoFocusMode ? this.request('/focus/mode') : null
         ]);
         if (mode) this.ui.autoFocusMode.checked = mode.auto_mode;
+        this.autoThreshold = config.auto_threshold;
+        if (this.ui.autoThresholdMode) this.ui.autoThresholdMode.checked = config.auto_threshold;
         this.ui.baseThreshold.value = config.base_threshold;
         this.setSettingsBusy(false);
     }
 
     setSettingsBusy(busy) {
         this.settingsBusy = busy;
-        for (const input of [this.ui.autoFocusMode, this.ui.baseThreshold, this.ui.applyThreshold]) {
+        for (const input of [this.ui.autoFocusMode, this.ui.autoThresholdMode]) {
             if (input) input.disabled = busy;
         }
+        this.ui.baseThreshold.disabled = busy || this.ui.autoThresholdMode?.checked === true;
+        this.ui.applyThreshold.disabled = this.ui.baseThreshold.disabled;
         this.updateButtons();
     }
 
@@ -185,7 +195,7 @@ class CameraWorkbench {
     }
 
     async pollFocus() {
-        const liveCheck = !this.ui.checkFocusBtn;
+        const liveCheck = !this.ui.checkFocusBtn || this.autoThreshold;
         if ((!liveCheck && !this.ui.autoFocusMode.checked) || !this.cameraReady || this.zoomBusy
             || this.inspecting || this.settingsBusy || this.polling) return;
         this.polling = true;
@@ -193,7 +203,8 @@ class CameraWorkbench {
         try {
             const data = liveCheck ? await this.request('/focus/check', 'POST') : await this.request('/metrics');
             if (frame === this.cameraFrame && (liveCheck || data.history_size)) {
-                this.showFocus(data.is_focused, liveCheck ? data.variance : data.current_variance, data.adaptive_threshold);
+                this.showFocus(data.is_focused, liveCheck ? data.variance : data.current_variance,
+                    data.adaptive_threshold, data.calibrating);
             }
         } catch {
             if (frame === this.cameraFrame) this.showFocus();
@@ -333,7 +344,10 @@ class CameraWorkbench {
         ui.downloadResult.hidden = true;
         ui.stitchMessage.textContent = 'Склейка…';
         try {
-            const data = await this.request('/stitch', 'POST', { frame_ids: frameIds });
+            const data = await this.request('/stitch', 'POST', {
+                frame_ids: frameIds,
+                fixed_camera: ui.fixedCamera.checked
+            });
             const image = this.apiUrl + '/stitched/' + encodeURIComponent(data.filename);
             ui.stitchedResult.src = image;
             ui.stitchedResult.hidden = false;

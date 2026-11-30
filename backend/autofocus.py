@@ -49,7 +49,7 @@ class AutoFocus:
                     'variance': float(variance),
                     'frame': frame.copy(),
                     'is_focused': bool(focus_info['is_focused']),
-                    'adaptive_threshold': float(focus_info['adaptive_threshold'])
+                    'adaptive_threshold': focus_info['adaptive_threshold']
                 }
 
                 self.focus_results.append(result)
@@ -72,7 +72,7 @@ class AutoFocus:
             'z_offset': int(r['z_offset']),
             'variance': float(r['variance']),
             'is_focused': bool(r['is_focused']),
-            'adaptive_threshold': float(r['adaptive_threshold'])
+            'adaptive_threshold': r['adaptive_threshold']
         } for r in self.focus_results]
 
     def get_best_frame(self):

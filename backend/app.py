@@ -11,6 +11,7 @@ import time
 import cv2
 import os
 import json
+import math
 import numpy as np
 
 auto_focus_mode = False
@@ -72,7 +73,8 @@ def _annotate_frame(frame, focus_info):
     
     # Добавляем метрики
     variance_text = f"Variance: {focus_info['variance']:.2f}"
-    threshold_text = f"Threshold: {focus_info['adaptive_threshold']:.2f}"
+    threshold = focus_info["adaptive_threshold"]
+    threshold_text = "Calibrating" if threshold is None else f"Threshold: {threshold:.2f}"
     
     cv2.putText(annotated, variance_text, (20, 80), 
                 cv2.FONT_HERSHEY_SIMPLEX, 0.5, (255, 255, 255), 1)
@@ -169,20 +171,23 @@ def capture():
             return jsonify({'error': 'Не удалось захватить кадр'}), 500
 
         with focus_lock:
-            frame = crop_frame(frame, zoom_area)
+            height, width = frame.shape[:2]
+            area = zoom_area
+            frame = crop_frame(frame, area)
             focus_info = detector.check_focus(frame)
+        x, y = (area['x'], area['y']) if area and area['x'] < width and area['y'] < height else (0, 0)
 
         if not focus_info['is_focused']:
             logger.info(f"Frame skipped — not focused, variance={focus_info['variance']:.2f}")
             return jsonify({
                 'status': 'skipped',
-                'reason': 'not_focused',
+                'reason': 'calibrating' if focus_info['calibrating'] else 'not_focused',
                 'variance': float(focus_info['variance']),
-                'threshold': float(focus_info['adaptive_threshold']),
+                'threshold': focus_info['adaptive_threshold'],
                 'count': stitcher.get_count()
             })
 
-        frame_id = stitcher.add_image(frame)
+        frame_id = stitcher.add_image(frame, capture_area=(width, height, x, y))
         count = stitcher.get_count()
         logger.info(f"Frame added, count={count}, variance={focus_info['variance']:.2f}")
 
@@ -190,7 +195,7 @@ def capture():
             'status': 'success',
             'count': count,
             'frame_id': frame_id,
-            'threshold': float(focus_info['adaptive_threshold']),
+            'threshold': focus_info['adaptive_threshold'],
             'variance': float(focus_info['variance'])
         })
 
@@ -303,6 +308,9 @@ def stitch():
     if not isinstance(data, dict):
         return jsonify({'error': 'Некорректный запрос склейки'}), 400
     frame_ids = data.get('frame_ids', stitcher.get_ids())
+    fixed_camera = data.get('fixed_camera', False)
+    if type(fixed_camera) is not bool:
+        return jsonify({'error': 'Некорректный режим склейки'}), 400
     if (not isinstance(frame_ids, list)
             or any(not isinstance(frame_id, str) for frame_id in frame_ids)
             or len(set(frame_ids)) != len(frame_ids)):
@@ -312,7 +320,7 @@ def stitch():
         return jsonify({'error': f'Нужно минимум 2 изображения, сейчас {count}'}), 400
 
     try:
-        stitched, result = stitcher.stitch(frame_ids=frame_ids)
+        stitched, result = stitcher.stitch(frame_ids=frame_ids, fixed_camera=fixed_camera)
     except KeyError:
         return jsonify({'error': 'Один из выбранных кадров уже удалён'}), 409
     except OSError as error:
@@ -414,13 +422,6 @@ def set_focus_mode():
         data = request.get_json()
         auto_focus_mode = data.get('auto_mode', False)
         
-        # Меняем чувствительность в зависимости от режима
-        if detector is not None:
-            if auto_focus_mode:
-                detector.set_threshold(detector.base_threshold, sensitivity=1.0)
-            else:
-                detector.set_threshold(detector.base_threshold, sensitivity=0.0)
-        
         logger.info(f"Focus mode changed to: {'AUTO' if auto_focus_mode else 'MANUAL'}")
         return jsonify({
             'status': 'success',
@@ -450,7 +451,8 @@ def check_focus_manual():
             'status': 'success',
             'is_focused': bool(focus_info['is_focused']),
             'variance': float(focus_info['variance']),
-            'adaptive_threshold': float(focus_info['adaptive_threshold'])
+            'adaptive_threshold': focus_info['adaptive_threshold'],
+            'calibrating': focus_info['calibrating']
         })
     except Exception as e:
         logger.error(f"Error in check_focus_manual: {e}", exc_info=True)
@@ -473,24 +475,22 @@ def set_threshold():
     if detector is None:
         return jsonify({'error': 'Детектор недоступен'}), 503
     
-    try:
-        data = request.get_json()
-        base_threshold = float(data.get('base_threshold', 100.0))
-        # Берем текущую чувствительность детектора, чтобы не сбрасывать её
-        current_sensitivity = detector.sensitivity 
-        
-        if base_threshold < 0:
-            return jsonify({'error': 'Базовый порог должен быть >= 0'}), 400
-        
-        detector.set_threshold(base_threshold, current_sensitivity)
-        
-        return jsonify({
-            'status': 'success',
-            'base_threshold': base_threshold,
-            'sensitivity': current_sensitivity
-        })
-    except Exception as e:
-        logger.error(f"Error setting threshold: {e}")
-        return jsonify({'error': str(e)}), 500
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify({'error': 'Некорректные настройки порога'}), 400
+    auto = data.get('auto_threshold')
+    if 'auto_threshold' in data and type(auto) is not bool:
+        return jsonify({'error': 'Некорректный режим порога'}), 400
+    with focus_lock:
+        try:
+            base = float(data.get('base_threshold', detector.base_threshold))
+        except (TypeError, ValueError, OverflowError):
+            return jsonify({'error': 'Введите числовой порог'}), 400
+        if not math.isfinite(base) or base < 0:
+            return jsonify({'error': 'Порог должен быть конечным числом от 0'}), 400
+        detector.set_threshold(base, None if auto is None else float(auto))
+        return jsonify({'status': 'success', **detector.get_threshold_config()})
+
+
 if __name__ == '__main__':
     app.run(host='0.0.0.0', port=5000)

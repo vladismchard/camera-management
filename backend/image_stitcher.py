@@ -14,15 +14,17 @@ class ImageStitcher:
 
     def __init__(self, output_dir='stitched'):
         self.images = {}
+        self.capture_areas = {}
         self.lock = Lock()
         self.output_dir = output_dir
         os.makedirs(output_dir, exist_ok=True)
         logger.info(f"ImageStitcher initialized, output dir: {output_dir}")
     
-    def add_image(self, frame):
+    def add_image(self, frame, capture_area=None):
         frame_id = uuid4().hex
         with self.lock:
             self.images[frame_id] = frame.copy()
+            self.capture_areas[frame_id] = capture_area
         return frame_id
 
     def get_ids(self):
@@ -35,19 +37,23 @@ class ImageStitcher:
 
     def remove_image(self, frame_id):
         with self.lock:
+            self.capture_areas.pop(frame_id, None)
             return self.images.pop(frame_id, None) is not None
 
-    def stitch(self, frame_ids=None):
+    def stitch(self, frame_ids=None, fixed_camera=False):
         with self.lock:
-            images = list(self.images.values()) if frame_ids is None else [
-                self.images[frame_id] for frame_id in frame_ids
-            ]
+            ids = list(self.images) if frame_ids is None else frame_ids
+            images = [self.images[frame_id] for frame_id in ids]
+            areas = [self.capture_areas[frame_id] for frame_id in ids]
 
         if len(images) < 2:
             return None, "Нужно минимум два кадра"
 
         try:
-            transforms = self._register_frames(images)
+            if fixed_camera and (any(area is None for area in areas)
+                                 or len({area[:2] for area in areas}) != 1):
+                return None, "Для склейки по координатам переснимите кадры с одним разрешением камеры."
+            transforms = self._register_areas(images, areas) if fixed_camera else self._register_frames(images)
             missing = [str(index + 1) for index in range(len(images)) if index not in transforms]
             if missing:
                 return None, (
@@ -64,6 +70,24 @@ class ImageStitcher:
         except (OSError, cv2.error) as error:
             logger.exception("Could not save stitched JPEG")
             raise OSError("Не удалось сохранить результат склейки") from error
+
+    def _register_areas(self, images, areas):
+        # Captured crops use original sensor pixels, without resizing.
+        transforms = {0: np.eye(3)}
+        neighbors = [0]
+        for anchor in neighbors:
+            _, _, ax, ay = areas[anchor]
+            ah, aw = images[anchor].shape[:2]
+            for index, ((_, _, x, y), image) in enumerate(zip(areas, images)):
+                if index in transforms:
+                    continue
+                h, w = image.shape[:2]
+                if min(ax + aw, x + w) > max(ax, x) and min(ay + ah, y + h) > max(ay, y):
+                    transforms[index] = np.array([[1, 0, x - areas[0][2]],
+                                                  [0, 1, y - areas[0][3]],
+                                                  [0, 0, 1]], dtype=float)
+                    neighbors.append(index)
+        return transforms
 
     def _register_frames(self, images):
         gray = [cv2.cvtColor(image, cv2.COLOR_BGR2GRAY) for image in images]
@@ -225,6 +249,7 @@ class ImageStitcher:
     def clear(self):
         with self.lock:
             self.images.clear()
+            self.capture_areas.clear()
 
     def get_count(self):
         with self.lock:
