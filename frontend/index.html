@@ -41,9 +41,9 @@
                 </div>
                 <p class="work-message camera-message" id="cameraMessage" role="status"></p>
                 <div class="focus-settings">
-                    <form id="focusSettings" class="work-actions">
+                    <form id="focusSettings" class="work-actions" aria-label="Настройки резкости">
                         <label><input type="checkbox" id="autoThresholdMode" disabled> Автопорог</label>
-                        <label for="baseThreshold">Базовый порог</label>
+                        <label for="baseThreshold">Ручной порог</label>
                         <input type="number" id="baseThreshold" min="0" step="any" required disabled>
                         <button type="submit" class="btn" id="applyThreshold" disabled>Применить</button>
                     </form>

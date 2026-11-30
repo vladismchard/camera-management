@@ -1125,6 +1125,14 @@ header::before {
 }
 
 /* Camera workbench */
+@font-face {
+    font-family: 'Golos Text';
+    src: url('fonts/golos-text.ttf') format('truetype');
+    font-weight: 400 900;
+    font-style: normal;
+    font-display: swap;
+}
+
 body.workbench {
     --paper: #fafaf7;
     --line: #dedfd8;
@@ -1137,7 +1145,7 @@ body.workbench {
     color: var(--ink);
     background: #f0f1eb;
     padding: 0 28px 36px;
-    font-family: 'Segoe UI', system-ui, sans-serif;
+    font-family: 'Golos Text', 'Segoe UI', system-ui, sans-serif;
 }
 
 .workbench [hidden] { display: none !important; }
@@ -1347,6 +1355,7 @@ body.workbench {
     width: 78px;
     min-height: 37px;
     padding: 6px;
+    font: inherit;
     background: white;
     color: var(--ink);
     border: 1px solid var(--line);
