@@ -1154,7 +1154,7 @@ body.workbench {
 }
 
 .workbench .work-header::before { content: none; }
-.workbench .navbar { justify-content: start; margin: 0; gap: 24px; }
+.workbench .navbar { flex-direction: row; justify-content: start; margin: 0; gap: 24px; }
 
 .workbench .nav-link {
     padding: 11px 2px 12px;
@@ -1444,6 +1444,5 @@ body.workbench {
     .workbench .card { padding: 12px; }
     .camera-toolbar { gap: 9px; }
     .camera-toolbar #captureBtn { margin-left: 0; flex: 1 0 100%; }
-    .focus-readout { margin-left: auto; }
     .result-preview { min-height: 140px; }
 }

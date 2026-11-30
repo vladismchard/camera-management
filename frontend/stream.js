@@ -119,8 +119,9 @@ class CameraWorkbench {
 
     showFocus(focused, variance, threshold, calibrating = false) {
         const ui = this.ui;
-        ui.focusStatus.textContent = calibrating ? 'Настраивается автопорог' :
+        const status = calibrating ? 'Настраивается автопорог' :
             focused === undefined ? 'Ожидание кадра' : focused ? 'Резко' : 'Размыто';
+        if (ui.focusStatus.textContent !== status) ui.focusStatus.textContent = status;
         ui.focusStatus.dataset.focus = calibrating || focused === undefined ? '' : String(focused);
         ui.variance.textContent = variance === undefined ? '—' : variance.toFixed(2);
         ui.threshold.textContent = threshold == null ? '—' : threshold.toFixed(2);
