@@ -43,6 +43,18 @@ class ImageStitcherTests(unittest.TestCase):
         self.assertGreaterEqual(result.shape[0], 598)
         self.assertLessEqual(result.shape[0], 603)
 
+    def test_translation_aligns_low_texture_frames(self):
+        rng = np.random.default_rng(47)
+        pattern = rng.integers(12, 243, (1, 1134), dtype=np.uint8)
+        scene = np.repeat(pattern, 229, axis=0).astype(np.float32)
+        scene += 6 * cv2.GaussianBlur(rng.normal(size=scene.shape), (5, 5), 1.1)
+        scene = np.clip(scene, 0, 255).astype(np.uint8)
+        frames = [cv2.cvtColor(scene[:, x:x + 408], cv2.COLOR_GRAY2BGR)
+                  for x in (0, 225, 332, 555, 726)]
+        result, error = self.stitch(frames)
+        self.assertIsNotNone(result, error)
+        self.assertEqual(result.shape[:2], scene.shape)
+
     def test_disconnected_frame_is_reported_and_no_partial_file_is_saved(self):
         result, error = self.stitch([
             self.scene[:360, :490],

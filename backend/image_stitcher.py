@@ -66,9 +66,9 @@ class ImageStitcher:
             raise OSError("Не удалось сохранить результат склейки") from error
 
     def _register_frames(self, images):
+        gray = [cv2.cvtColor(image, cv2.COLOR_BGR2GRAY) for image in images]
         sift = cv2.SIFT_create(nfeatures=3500)
-        features = [sift.detectAndCompute(cv2.cvtColor(image, cv2.COLOR_BGR2GRAY), None)
-                    for image in images]
+        features = {}
         matcher = cv2.BFMatcher(cv2.NORM_L2)
         transforms = {0: np.eye(3)}
         pending = set(range(1, len(images)))
@@ -80,7 +80,12 @@ class ImageStitcher:
                            if (index, anchor) not in attempted)
             for _, index, anchor in pairs:
                 attempted.add((index, anchor))
-                affine = self._match_frames(matcher, features[index], features[anchor])
+                affine = self._match_translation(gray[index], gray[anchor])
+                if affine is None:
+                    for frame in (index, anchor):
+                        if frame not in features:
+                            features[frame] = sift.detectAndCompute(gray[frame], None)
+                    affine = self._match_frames(matcher, features[index], features[anchor])
                 if affine is not None:
                     transforms[index] = transforms[anchor] @ np.vstack((affine, [0, 0, 1]))
                     pending.remove(index)
@@ -88,6 +93,58 @@ class ImageStitcher:
             else:
                 break
         return transforms
+
+    def _match_translation(self, source, target):
+        height, width = source.shape
+        tile_w = max(24, width // 6)
+        tile_h = max(24, height // 4)
+        if tile_w > min(width, target.shape[1]) or tile_h > min(height, target.shape[0]):
+            return None
+
+        offsets = []
+        for y in np.linspace(0, height - tile_h, 3, dtype=int):
+            for x in np.linspace(0, width - tile_w, 6, dtype=int):
+                tile = source[y:y + tile_h, x:x + tile_w]
+                if tile.std() < 2:
+                    continue
+                scores = cv2.matchTemplate(target, tile, cv2.TM_CCOEFF_NORMED)
+                _, score, _, (tx, ty) = cv2.minMaxLoc(scores)
+                if score >= 0.86:
+                    offsets.append((tx - x, ty - y))
+        if len(offsets) < 3:
+            return None
+
+        votes = np.asarray(offsets)
+        candidates = set()
+        for vote in votes:
+            agreeing = votes[np.max(np.abs(votes - vote), axis=1) <= 1]
+            if len(agreeing) >= 3:
+                candidates.add(tuple(np.rint(np.median(agreeing, axis=0)).astype(int)))
+
+        verified = []
+        for dx, dy in candidates:
+            left, top = max(0, dx), max(0, dy)
+            right, bottom = min(target.shape[1], dx + width), min(target.shape[0], dy + height)
+            overlap_w, overlap_h = right - left, bottom - top
+            if min(overlap_w, overlap_h) < 24 or overlap_w * overlap_h < min(source.size, target.size) * 0.2:
+                continue
+            a = target[top:bottom, left:right].astype(np.float32)
+            b = source[top - dy:bottom - dy, left - dx:right - dx].astype(np.float32)
+            # Remove broad gradients so a matching brightness ramp cannot establish alignment.
+            fine_a = a - cv2.GaussianBlur(a, (0, 0), 3)
+            fine_b = b - cv2.GaussianBlur(b, (0, 0), 3)
+            correlation = cv2.matchTemplate(a, b, cv2.TM_CCOEFF_NORMED)[0, 0]
+            detail = cv2.matchTemplate(fine_a, fine_b, cv2.TM_CCOEFF_NORMED)[0, 0]
+            if correlation >= 0.94 and detail >= 0.5 and min(fine_a.std(), fine_b.std()) >= 1:
+                verified.append((float(detail), dx, dy))
+
+        if not verified:
+            return None
+        score, dx, dy = max(verified)
+        if any(score - other_score < 0.06 and max(abs(dx - x), abs(dy - y)) > 3
+               for other_score, x, y in verified):
+            return None
+        return np.array([[1, 0, dx], [0, 1, dy]], dtype=float)
 
     def _match_frames(self, matcher, source, target):
         source_points, source_descriptors = source
