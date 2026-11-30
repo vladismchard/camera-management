@@ -1339,7 +1339,7 @@ body.workbench {
     font-size: .85rem;
 }
 
-.focus-settings summary { width: fit-content; cursor: pointer; }
+.focus-settings .work-actions { margin-top: 0; }
 .focus-settings form label:has(input) { display: inline-flex; align-items: center; gap: 5px; }
 .workbench input[type="checkbox"] { accent-color: var(--action); }
 
