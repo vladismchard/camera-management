@@ -8,17 +8,29 @@ import logging
 
 logger = logging.getLogger(__name__)
 
+def crop_frame(frame, area):
+    if area is None:
+        return frame
+
+    height, width = frame.shape[:2]
+    x, y, w, h = (area[key] for key in ('x', 'y', 'w', 'h'))
+    if x >= width or y >= height:
+        return frame
+    return frame[y:y + h, x:x + w]
+
+
 class Camera:
+    FRAME_TIMEOUT = 2.0
+
     def __init__(self):
         self.cap = None
         self.device = self._parse_device(os.getenv('CAMERA_DEVICE', '0'))
         
         # Переменные для фонового потока
         self.current_frame = None
+        self.last_frame_at = 0.0
         self.is_running = True
         self.lock = threading.Lock()
-        
-        self._init_camera()
         
         # Запускаем фоновое чтение кадров
         self.thread = threading.Thread(target=self._update_frame, daemon=True)
@@ -38,6 +50,7 @@ class Camera:
             self.cap = cv2.VideoCapture(self.device)
             if not self.cap.isOpened():
                 logger.error(f"Cannot open camera device {self.device}")
+                self.cap.release()
                 self.cap = None
             else:
                 self.cap.set(cv2.CAP_PROP_FRAME_WIDTH, 1280)
@@ -49,18 +62,44 @@ class Camera:
     def _update_frame(self):
         """Фоновый поток, который постоянно вычитывает камеру, опустошая буфер"""
         while self.is_running:
-            if self.cap is not None and self.cap.isOpened():
+            if self.cap is None:
+                self._init_camera()
+                if self.cap is None:
+                    time.sleep(1)
+                    continue
+
+            try:
                 success, frame = self.cap.read()
-                if success:
-                    with self.lock:
-                        self.current_frame = frame
+            except cv2.error as error:
+                logger.warning("Camera read failed: %s", error)
+                success, frame = False, None
+            if success:
+                with self.lock:
+                    self.current_frame = frame
+                    self.last_frame_at = time.monotonic()
+            elif time.monotonic() - self.last_frame_at > self.FRAME_TIMEOUT:
+                self.cap.release()
+                self.cap = None
+                time.sleep(1)
             time.sleep(0.01) 
+
+    def frame_dimensions(self):
+        with self.lock:
+            if self._has_fresh_frame():
+                height, width = self.current_frame.shape[:2]
+                return width, height
+        return None
+
+    def _has_fresh_frame(self):
+        return (
+            self.current_frame is not None
+            and time.monotonic() - self.last_frame_at <= self.FRAME_TIMEOUT
+        )
     
     def capture_stream(self):
         """Возвращает кадры для видеотрансляции на сайте"""
         while True:
-            with self.lock:
-                frame = self.current_frame.copy() if self.current_frame is not None else None
+            frame = self.capture_single()
             
             if frame is not None:
                 yield frame
@@ -70,7 +109,7 @@ class Camera:
     def capture_single(self):
         """Возвращает самый свежий кадр мгновенно"""
         with self.lock:
-            if self.current_frame is not None:
+            if self._has_fresh_frame():
                 return self.current_frame.copy()
         return None
     

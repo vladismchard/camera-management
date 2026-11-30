@@ -1,8 +1,7 @@
 # backend/autofocus.py
 import logging
 import time
-
-logger = logging.getLogger(__name__)
+from camera import crop_frame
 
 logger = logging.getLogger(__name__)
 
@@ -38,10 +37,7 @@ class AutoFocus:
             frame = self.camera.capture_single()
 
             if frame is not None:
-                if zoom_area:
-                    x, y, w, h = zoom_area['x'], zoom_area['y'], zoom_area['w'], zoom_area['h']
-                    img_h, img_w = frame.shape[:2]
-                    frame = frame[max(0, y):min(y + h, img_h), max(0, x):min(x + w, img_w)]
+                frame = crop_frame(frame, zoom_area)
 
                 focus_info = self.detector.check_focus(frame)
                 variance = focus_info['variance']

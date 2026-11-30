@@ -3,72 +3,70 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Детектор фокуса сварки — Поток</title>
+    <title>Съёмка · Контроль сварного шва</title>
     <link rel="stylesheet" href="style.css">
+    <script src="zoom.js" defer></script>
+    <script src="stream.js" defer></script>
 </head>
-<body>
+<body class="workbench">
     <div class="container">
-        <header>
-            <div class="brand">
-                <svg class="brand-logo" viewBox="0 0 24 24" width="44" height="44" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round">
-                    <rect x="7" y="3" width="10" height="18" rx="2.5"/>
-                    <circle cx="12" cy="12" r="6.5" fill="none"/>
-                    <path d="M 12 5.5 L 12 18.5 M 5.5 12 L 18.5 12"/>
-                </svg>
-                <div class="brand-text">
-                    <h1>Контроль фокуса сварки</h1>
-                    <p class="subtitle">Станция управления машинным зрением</p>
-                </div>
-            </div>
-            <nav class="navbar">
-                <a href="index.html" class="nav-link active">Поток</a>
-                <a href="autofocus.html" class="nav-link">Автофокус</a>
+        <header class="work-header">
+            <h1>Контроль сварного шва</h1>
+            <nav class="navbar" aria-label="Экраны">
+                <a href="index.html" class="nav-link active" aria-current="page">Съёмка</a>
                 <a href="stitch.html" class="nav-link">Склейка</a>
             </nav>
         </header>
-
-        <main class="stream-main">
-            <div class="video-section">
-                <img id="stream" alt="Поток с камеры">
-            </div>
-
-            <div class="metrics-section">
-                <div class="status-card">
-                    <h2>Ручная проверка фокуса</h2>
-                    <button id="checkFocusBtn" class="btn btn-info focus-check-btn">Проверить фокус</button>
-                    <div class="status-indicator" id="statusIndicator"></div>
-                    <p class="status-text" id="statusText">Нажмите «Проверить фокус»</p>
-                    <p id="lastCheckTime" class="last-check-time"></p>
+        <main class="work-grid">
+            <section class="card camera-panel" aria-labelledby="cameraTitle">
+                <div class="panel-heading">
+                    <h2 id="cameraTitle">Камера</h2>
+                    <span class="camera-state" id="cameraState" role="status">Подключение…</span>
                 </div>
-
-                <div class="metrics-card">
-                    <h2>Настройки порога фокуса</h2>
-                    <div class="threshold-controls">
-                        <div class="control-group">
-                            <label for="baseThreshold">Базовый порог:</label>
-                            <input type="number" id="baseThreshold" value="100" min="0" max="500" step="10">
-                        </div>
-                        <button id="applyThresholdBtn" class="btn btn-primary">Применить</button>
-                    </div>
+                <div class="camera-view">
+                    <img id="stream" alt="Видеопоток с камеры" hidden>
+                    <button type="button" class="btn" id="retryCamera" hidden>Повторить подключение</button>
                 </div>
-
-                <div class="metrics-card">
-                    <h2>Метрики фокуса</h2>
-                    <div class="metric">
-                        <span class="metric-label">Дисперсия:</span>
-                        <span class="metric-value" id="variance">—</span>
-                    </div>
-                    <div class="metric">
-                        <span class="metric-label">Порог:</span>
-                        <span class="metric-value" id="threshold">—</span>
-                    </div>
+                <div class="work-actions" aria-label="Приближение">
+                    <button type="button" class="btn zoom-button" id="zoomOut" aria-label="Отдалить" disabled>−</button>
+                    <button type="button" class="btn zoom-button" id="zoomIn" aria-label="Приблизить" disabled>+</button>
+                    <button type="button" class="btn" id="zoomReset" disabled>Сбросить</button>
+                    <output id="zoomLevel">1,0×</output>
                 </div>
-            </div>
+                <p class="work-muted zoom-hint">Колесо мыши приближает кадр, перетаскивание сдвигает область.</p>
+                <div class="focus-readout">
+                    <strong id="focusStatus" role="status">Резкость не проверена</strong>
+                    <span class="work-muted">Резкость <output id="variance">—</output> · Порог <output id="threshold">—</output></span>
+                </div>
+                <div class="work-actions">
+                    <button type="button" class="btn" id="checkFocusBtn" disabled>Проверить резкость</button>
+                    <button type="button" class="btn btn-primary" id="captureBtn" disabled>Снять кадр</button>
+                </div>
+                <details class="focus-settings">
+                    <summary>Настройки резкости</summary>
+                    <form id="focusSettings" class="work-actions">
+                        <label><input type="checkbox" id="autoFocusMode" disabled> Автоматическая проверка</label>
+                        <label for="baseThreshold">Базовый порог</label>
+                        <input type="number" id="baseThreshold" min="0" step="any" required disabled>
+                        <button type="submit" class="btn" id="applyThreshold" disabled>Применить</button>
+                    </form>
+                </details>
+                <p class="work-message" id="cameraMessage" role="status"></p>
+            </section>
+            <section class="card frame-panel" aria-labelledby="framesTitle">
+                <div class="panel-heading">
+                    <h2 id="framesTitle">Кадры</h2>
+                    <span class="camera-state" id="frameCount"></span>
+                </div>
+                <p class="work-muted" id="emptyFrames">Загрузка кадров…</p>
+                <ol class="frame-list" id="frameList"></ol>
+                <div class="work-actions">
+                    <a class="btn btn-primary" id="toStitch" href="stitch.html" aria-disabled="true">К склейке</a>
+                    <button type="button" class="btn" id="clearFrames" disabled>Очистить подборку</button>
+                </div>
+                <p class="work-message" id="frameMessage" role="status"></p>
+            </section>
         </main>
     </div>
-
-    <script src="focus-mode-toggle.js"></script>
-    <script src="stream.js"></script>
-    <script src="zoom.js"></script>
 </body>
 </html>

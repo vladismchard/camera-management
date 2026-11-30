@@ -6,20 +6,14 @@
 // реального разрешения, поэтому захват и склейка работают по видимой области.
 
 class StreamZoom {
-    constructor() {
-        this.img = document.getElementById('stream');
-        if (!this.img) return;
-
-        this.apiUrl = window.location.protocol + '//' + window.location.hostname + ':5000';
-
-        this.state = {
-            x: 0,
-            y: 0,
-            w: 1280,
-            h: 720,
-            imgW: 1280,
-            imgH: 720
-        };
+    constructor(img, apiUrl, dimensions, area, onUpdate) {
+        this.img = img;
+        this.apiUrl = apiUrl;
+        this.onUpdate = onUpdate;
+        const { width, height } = dimensions;
+        this.state = { x: 0, y: 0, w: width, h: height, ...area, imgW: width, imgH: height };
+        this.confirmed = { ...this.state };
+        this.locked = false;
 
         this.drag = {
             active: false,
@@ -30,11 +24,10 @@ class StreamZoom {
 
         this.pending = null;
         this.sendTimer = null;
-        this.lastSent = null;
+        this.sending = false;
 
         this._wrap();
         this._bindEvents();
-        this._initState();
     }
 
     _wrap() {
@@ -50,22 +43,6 @@ class StreamZoom {
         window.addEventListener('mousemove', (e) => this.onMouseMove(e));
         window.addEventListener('mouseup', () => this.onMouseUp());
         this.img.addEventListener('dblclick', () => this.reset());
-    }
-
-    async _initState() {
-        try {
-            const response = await fetch(`${this.apiUrl}/health`);
-            const data = await response.json();
-            if (data.dimensions) {
-                this.state.imgW = data.dimensions.width;
-                this.state.imgH = data.dimensions.height;
-                this.state.w = data.dimensions.width;
-                this.state.h = data.dimensions.height;
-            }
-            await this._send({ x: 0, y: 0, w: this.state.imgW, h: this.state.imgH });
-        } catch (e) {
-            console.error('[Zoom] Не удалось получить размеры изображения:', e);
-        }
     }
 
     _clamp(val, min, max) {
@@ -112,16 +89,20 @@ class StreamZoom {
     onWheel(e) {
         e.preventDefault();
 
-        const delta = e.deltaY;
-        const factor = delta < 0 ? 1 / 1.1 : 1.1;
-
+        const view = this._viewRect();
+        if (!view.width || !view.height) return;
         const { imgX, imgY } = this._cursorPosition(e);
+        this.scale(e.deltaY < 0 ? 1 / 1.1 : 1.1, imgX, imgY);
+    }
+
+    scale(factor, imgX = this.state.w / 2, imgY = this.state.h / 2) {
+        if (this.locked) return;
 
         let newW = this.state.w * factor;
         let newH = this.state.h * factor;
 
-        const minW = Math.max(32, this.state.imgW * 0.05);
-        const minH = Math.max(32, this.state.imgH * 0.05);
+        const minW = Math.min(this.state.imgW, Math.max(32, this.state.imgW * 0.05));
+        const minH = Math.min(this.state.imgH, Math.max(32, this.state.imgH * 0.05));
 
         newW = this._clamp(newW, minW, this.state.imgW);
         newH = this._clamp(newH, minH, this.state.imgH);
@@ -144,7 +125,7 @@ class StreamZoom {
     }
 
     onMouseDown(e) {
-        if (e.button !== 0) return;
+        if (e.button !== 0 || this.locked) return;
         e.preventDefault();
 
         this.drag.active = true;
@@ -155,7 +136,7 @@ class StreamZoom {
     }
 
     onMouseMove(e) {
-        if (!this.drag.active) return;
+        if (!this.drag.active || this.locked) return;
 
         const dx = e.clientX - this.drag.startX;
         const dy = e.clientY - this.drag.startY;
@@ -194,18 +175,23 @@ class StreamZoom {
         this.img.style.cursor = 'default';
     }
 
-    async reset() {
+    reset() {
+        if (this.locked) return;
         this.state.x = 0;
         this.state.y = 0;
         this.state.w = this.state.imgW;
         this.state.h = this.state.imgH;
-        await this._send({ x: 0, y: 0, w: this.state.imgW, h: this.state.imgH });
+        this._queueSend();
     }
 
     _queueSend() {
         this.pending = { x: this.state.x, y: this.state.y, w: this.state.w, h: this.state.h };
+        this.onUpdate(true);
+        this._scheduleSend();
+    }
 
-        if (this.sendTimer) return;
+    _scheduleSend() {
+        if (this.sendTimer || this.sending || !this.pending) return;
 
         this.sendTimer = setTimeout(() => {
             this.sendTimer = null;
@@ -218,25 +204,23 @@ class StreamZoom {
     }
 
     async _send(payload) {
-        if (this.lastSent &&
-            this.lastSent.x === payload.x &&
-            this.lastSent.y === payload.y &&
-            this.lastSent.w === payload.w &&
-            this.lastSent.h === payload.h) return;
-
+        let error;
+        this.sending = true;
         try {
-            await fetch(`${this.apiUrl}/set_zoom`, {
+            const response = await fetch(`${this.apiUrl}/set_zoom`, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify(payload)
             });
-            this.lastSent = payload;
-        } catch (e) {
-            console.error('[Zoom] Ошибка отправки области:', e);
+            if (!response.ok) throw new Error(`HTTP ${response.status}`);
+            Object.assign(this.confirmed, payload);
+        } catch {
+            error = 'Не удалось применить приближение';
+            if (!this.pending) Object.assign(this.state, this.confirmed);
+        } finally {
+            this.sending = false;
+            this.onUpdate(Boolean(this.pending), error);
+            this._scheduleSend();
         }
     }
 }
-
-document.addEventListener('DOMContentLoaded', () => {
-    new StreamZoom();
-});

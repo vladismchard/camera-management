@@ -1,7 +1,7 @@
 # backend/app.py
 from flask import Flask, Response, jsonify, send_file, request
 from flask_cors import CORS
-from camera import Camera
+from camera import Camera, crop_frame
 from focus_detector import FocusDetector
 from image_stitcher import ImageStitcher
 from autofocus import AutoFocus
@@ -15,6 +15,7 @@ import numpy as np
 
 auto_focus_mode = False
 zoom_area = None  # Format: {'x': int, 'y': int, 'w': int, 'h': int} or None
+focus_lock = threading.Lock()
 autofocus_status = {'running': False, 'total_steps': 0, 'delay': AutoFocus.CAPTURE_DELAY, 'started_at': None}
 
 logging.basicConfig(level=logging.INFO)
@@ -38,7 +39,7 @@ CORS(app)
 
 try:
     camera = Camera()
-    detector = FocusDetector()
+    detector = FocusDetector(sensitivity=0.0)
     stitcher = ImageStitcher()
     autofocus = AutoFocus(camera, detector)
     logger.info("All components initialized successfully")
@@ -91,23 +92,10 @@ def generate_frames():
         for frame in camera.capture_stream():
             if frame is None:
                 continue
-            if zoom_area:
-                x, y, w, h = zoom_area['x'], zoom_area['y'], zoom_area['w'], zoom_area['h']
-                img_h, img_w = frame.shape[:2]
-                x_start = max(0, x)
-                y_start = max(0, y)
-                x_end = min(x + w, img_w)
-                y_end = min(y + h, img_h)
-                
-                logger.debug(f"Crop frame: ({x_start}, {y_start}) -> ({x_end}, {y_end}), frame size: {img_w}x{img_h}")
-                frame = frame[y_start:y_end, x_start:x_end]
-            
-            # IMPORTANT: Focus check must be done on the CROPPED frame if zoom is active
-            if auto_focus_mode:
-                focus_info = detector.check_focus(frame)
-                annotated_frame = _annotate_frame(frame, focus_info)
-            else:
-                annotated_frame = frame
+            with focus_lock:
+                frame = crop_frame(frame, zoom_area)
+                focus_info = detector.check_focus(frame) if auto_focus_mode else None
+            annotated_frame = _annotate_frame(frame, focus_info) if focus_info else frame
             
             ret, buffer = cv2.imencode('.jpg', annotated_frame)
             if ret:
@@ -119,7 +107,7 @@ def generate_frames():
 
 @app.route('/stream')
 def stream():
-    if camera is None:
+    if camera is None or camera.frame_dimensions() is None:
         return jsonify({'error': 'Камера недоступна'}), 503
     response = Response(
         generate_frames(),
@@ -134,35 +122,37 @@ def stream():
 def metrics():
     if detector is None:
         return jsonify({'error': 'Детектор недоступен'}), 503
-    return jsonify(detector.get_metrics())
+    with focus_lock:
+        return jsonify(detector.get_metrics())
 
 
 @app.route('/set_zoom', methods=['POST'])
 def set_zoom():
     """Установить область приближения (zoom)"""
     global zoom_area
-    try:
-        data = request.get_json() or {}
-        # Ожидаем x, y, w, h
-        x = data.get('x')
-        y = data.get('y')
-        w = data.get('w')
-        h = data.get('h')
-        
-        if x is None or y is None or w is None or h is None:
-            return jsonify({'error': 'Необходимы параметры x, y, w, h'}), 400
-            
-        zoom_area = {
-            'x': int(x),
-            'y': int(y),
-            'w': int(w),
-            'h': int(h)
-        }
-        logger.info(f"Zoom area set: {zoom_area}")
-        return jsonify({'status': 'success', 'zoom_area': zoom_area})
-    except Exception as e:
-        logger.error(f"Error setting zoom: {e}")
-        return jsonify({'error': str(e)}), 500
+    data = request.get_json(silent=True)
+    keys = ('x', 'y', 'w', 'h')
+    if not isinstance(data, dict) or any(type(data.get(key)) is not int for key in keys):
+        return jsonify({'error': 'Необходимы целые параметры x, y, w, h'}), 400
+
+    x, y, w, h = (data[key] for key in keys)
+    if min(x, y) < 0 or min(w, h) <= 0:
+        return jsonify({'error': 'Некорректные координаты или размеры области'}), 400
+
+    dimensions = camera.frame_dimensions() if camera is not None else None
+    if dimensions is None:
+        return jsonify({'error': 'Камера недоступна'}), 503
+
+    width, height = dimensions
+    if x + w > width or y + h > height:
+        return jsonify({'error': 'Область приближения выходит за границы кадра'}), 400
+
+    area = None if (x, y, w, h) == (0, 0, width, height) else dict(zip(keys, (x, y, w, h)))
+    with focus_lock:
+        if area != zoom_area:
+            zoom_area = area
+            detector.clear_history()
+    return jsonify({'status': 'success', 'zoom_area': area})
 
 
 
@@ -178,21 +168,9 @@ def capture():
         if frame is None:
             return jsonify({'error': 'Не удалось захватить кадр'}), 500
 
-        # Если установлена область приближения, обрезаем кадр
-        if zoom_area:
-            x, y, w, h = zoom_area['x'], zoom_area['y'], zoom_area['w'], zoom_area['h']
-            img_h, img_w = frame.shape[:2]
-            
-            # Защита от выхода за границы
-            x_start = max(0, x)
-            y_start = max(0, y)
-            x_end = min(x + w, img_w)
-            y_end = min(y + h, img_h)
-            
-            logger.info(f"Capture crop: ({x_start}, {y_start}) -> ({x_end}, {y_end}), frame size: {img_w}x{img_h}")
-            frame = frame[y_start:y_end, x_start:x_end]
-
-        focus_info = detector.check_focus(frame)
+        with focus_lock:
+            frame = crop_frame(frame, zoom_area)
+            focus_info = detector.check_focus(frame)
 
         if not focus_info['is_focused']:
             logger.info(f"Frame skipped — not focused, variance={focus_info['variance']:.2f}")
@@ -204,13 +182,15 @@ def capture():
                 'count': stitcher.get_count()
             })
 
-        stitcher.add_image(frame)
+        frame_id = stitcher.add_image(frame)
         count = stitcher.get_count()
         logger.info(f"Frame added, count={count}, variance={focus_info['variance']:.2f}")
 
         return jsonify({
             'status': 'success',
             'count': count,
+            'frame_id': frame_id,
+            'threshold': float(focus_info['adaptive_threshold']),
             'variance': float(focus_info['variance'])
         })
 
@@ -239,10 +219,11 @@ def run_autofocus():
         autofocus_status['delay'] = AutoFocus.CAPTURE_DELAY
 
         autofocus.clear()
+        series_area = zoom_area
 
         def worker():
             try:
-                autofocus.capture_series(num_steps, step_size, zoom_area=zoom_area)
+                autofocus.capture_series(num_steps, step_size, zoom_area=series_area)
             except Exception as e:
                 logger.error(f"Error in autofocus worker: {e}", exc_info=True)
             finally:
@@ -316,21 +297,68 @@ def get_best_frame():
 
 @app.route('/stitch', methods=['POST'])
 def stitch():
-    count = stitcher.get_count()
+    if stitcher is None:
+        return jsonify({'error': 'Склейка недоступна'}), 503
+    data = request.get_json(silent=True) if request.is_json else {}
+    if not isinstance(data, dict):
+        return jsonify({'error': 'Некорректный запрос склейки'}), 400
+    frame_ids = data.get('frame_ids', stitcher.get_ids())
+    if (not isinstance(frame_ids, list)
+            or any(not isinstance(frame_id, str) for frame_id in frame_ids)
+            or len(set(frame_ids)) != len(frame_ids)):
+        return jsonify({'error': 'Выберите уникальные кадры для склейки'}), 400
+    count = len(frame_ids)
     if count < 2:
         return jsonify({'error': f'Нужно минимум 2 изображения, сейчас {count}'}), 400
 
     method = request.args.get('method', 'horizontal')
-    stitched, result = stitcher.stitch(method=method)
+    if method not in ('horizontal', 'vertical', 'grid', 'panorama'):
+        return jsonify({'error': 'Неизвестный способ склейки'}), 400
+    try:
+        stitched, result = stitcher.stitch(
+            method=method, frame_ids=frame_ids if 'frame_ids' in data else None
+        )
+    except KeyError:
+        return jsonify({'error': 'Один из выбранных кадров уже удалён'}), 409
 
     if stitched is not None:
         return jsonify({
             'status': 'success',
             'filepath': result,
+            'filename': os.path.basename(result),
             'count': count,
             'method': method
         })
-    return jsonify({'error': result}), 500
+    return jsonify({'error': result}), 422
+
+
+@app.get('/frames')
+def list_frames():
+    if stitcher is None:
+        return jsonify({'error': 'Подборка недоступна'}), 503
+    return jsonify({'frame_ids': stitcher.get_ids()})
+
+
+@app.get('/frames/<frame_id>')
+def get_frame(frame_id):
+    frame = stitcher.get_image(frame_id) if stitcher is not None else None
+    if frame is None:
+        return jsonify({'error': 'Кадр не найден'}), 404
+    if request.args.get('thumbnail') == '1':
+        height, width = frame.shape[:2]
+        if width > 320:
+            frame = cv2.resize(frame, (320, max(1, round(height * 320 / width))))
+    ok, buffer = cv2.imencode('.jpg', frame)
+    if not ok:
+        return jsonify({'error': 'Не удалось открыть кадр'}), 500
+    return Response(buffer.tobytes(), mimetype='image/jpeg')
+
+
+@app.delete('/frames/<frame_id>')
+def delete_frame(frame_id):
+    if stitcher is None or not stitcher.remove_image(frame_id):
+        return jsonify({'error': 'Кадр не найден'}), 404
+    return jsonify({'status': 'success'})
 
 
 @app.route('/clear', methods=['POST'])
@@ -346,31 +374,31 @@ def count():
 
 @app.route('/stitched/<filename>')
 def get_stitched(filename):
-    filepath = os.path.join('stitched', filename)
-    if os.path.exists(filepath):
-        return send_file(filepath, mimetype='image/jpeg')
+    if stitcher is None or filename != os.path.basename(filename):
+        return jsonify({'error': 'Файл не найден'}), 404
+    filepath = os.path.abspath(os.path.join(stitcher.output_dir, filename))
+    if os.path.isfile(filepath):
+        return send_file(filepath, mimetype='image/jpeg', as_attachment=request.args.get('download') == '1')
     return jsonify({'error': 'Файл не найден'}), 404
 
 
 @app.route('/health')
 def health():
-    if camera is None:
+    dimensions = camera.frame_dimensions() if camera is not None else None
+    if dimensions is None:
         return jsonify({'status': 'error', 'camera': False}), 503
 
-    frame = camera.capture_single()
-    if frame is None:
-        img_h, img_w = 720, 1280
-    else:
-        img_h, img_w = frame.shape[:2]
+    img_w, img_h = dimensions
 
     return jsonify({
-        'status': 'ok' if camera is not None else 'error',
-        'camera': camera is not None,
+        'status': 'ok',
+        'camera': True,
         'detector': detector is not None,
         'stitcher': stitcher is not None,
         'autofocus': autofocus is not None,
         'image_count': stitcher.get_count() if stitcher else 0,
-        'dimensions': {'width': img_w, 'height': img_h}
+        'dimensions': {'width': img_w, 'height': img_h},
+        'zoom_area': zoom_area
     })
 
 @app.route('/focus/mode', methods=['GET'])
@@ -417,13 +445,9 @@ def check_focus_manual():
         if frame is None:
             return jsonify({'error': 'Не удалось захватить кадр'}), 500
         
-        # Если установлена область приближения, обрезаем кадр
-        if zoom_area:
-            x, y, w, h = zoom_area['x'], zoom_area['y'], zoom_area['w'], zoom_area['h']
-            img_h, img_w = frame.shape[:2]
-            frame = frame[max(0, y):min(y + h, img_h), max(0, x):min(x + w, img_w)]
-
-        focus_info = detector.check_focus(frame)
+        with focus_lock:
+            frame = crop_frame(frame, zoom_area)
+            focus_info = detector.check_focus(frame)
         
         return jsonify({
             'status': 'success',

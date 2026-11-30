@@ -4,64 +4,77 @@ import numpy as np
 import logging
 from datetime import datetime
 import os
+from threading import Lock
+from uuid import uuid4
 
 logger = logging.getLogger(__name__)
 
 class ImageStitcher:
     def __init__(self, output_dir='stitched'):
-        self.images = []
+        self.images = {}
+        self.lock = Lock()
         self.output_dir = output_dir
         os.makedirs(output_dir, exist_ok=True)
         logger.info(f"ImageStitcher initialized, output dir: {output_dir}")
     
     def add_image(self, frame):
-        self.images.append(frame.copy())
-        logger.info(f"Added image {len(self.images)}, shape: {frame.shape}")
-    
-    def stitch(self, method='panorama'):
-        if len(self.images) < 2:
-            logger.warning("Need at least 2 images to stitch")
-            return None, "Need at least 2 images"
-        
-        logger.info(f"Starting stitching with {len(self.images)} images using {method} method")
-        
+        frame_id = uuid4().hex
+        with self.lock:
+            self.images[frame_id] = frame.copy()
+        return frame_id
+
+    def get_ids(self):
+        with self.lock:
+            return list(self.images)
+
+    def get_image(self, frame_id):
+        with self.lock:
+            return self.images.get(frame_id)
+
+    def remove_image(self, frame_id):
+        with self.lock:
+            return self.images.pop(frame_id, None) is not None
+
+    def stitch(self, method='panorama', frame_ids=None):
+        with self.lock:
+            images = list(self.images.values()) if frame_ids is None else [
+                self.images[frame_id] for frame_id in frame_ids
+            ]
+
+        if len(images) < 2:
+            return None, "Нужно минимум два кадра"
+
         if method == 'panorama':
-            return self._stitch_panorama()
-        elif method == 'vertical':
-            return self._stitch_vertical()
-        elif method == 'horizontal':
-            return self._stitch_horizontal()
-        else:
-            return self._stitch_simple()
-    
-    def _stitch_panorama(self):
-        """Использует OpenCV Stitcher для создания панорамы"""
+            return self._stitch_panorama(images, fallback=frame_ids is None)
+        if method == 'vertical':
+            return self._stitch_vertical(images)
+        if method == 'horizontal':
+            return self._stitch_horizontal(images)
+        return self._stitch_simple(images)
+
+    def _stitch_panorama(self, images, fallback):
         try:
             stitcher = cv2.Stitcher_create(cv2.Stitcher_PANORAMA)
-            status, stitched = stitcher.stitch(self.images)
-            
+            status, stitched = stitcher.stitch(images)
             if status == cv2.Stitcher_OK:
-                filepath = self._save_image(stitched, 'panorama')
-                logger.info(f"Panorama stitched successfully: {filepath}")
-                return stitched, filepath
-            else:
-                error_msg = self._get_error_message(status)
-                logger.warning(f"Panorama stitching failed: {error_msg}, trying simple concatenation")
-                return self._stitch_simple()
-                
-        except Exception as e:
-            logger.error(f"Panorama stitching error: {e}, falling back to simple method")
-            return self._stitch_simple()
-    
-    def _stitch_vertical(self):
+                return stitched, self._save_image(stitched, 'panorama')
+            logger.warning("Panorama failed: %s", self._get_error_message(status))
+        except Exception:
+            logger.exception("Panorama failed")
+
+        if fallback:
+            return self._stitch_simple(images)
+        return None, "Не удалось собрать панораму. Проверьте перекрытие кадров или выберите сетку."
+
+    def _stitch_vertical(self, images):
         """Вертикальная конкатенация изображений"""
         try:
             # Находим максимальную ширину
-            max_width = max(img.shape[1] for img in self.images)
+            max_width = max(img.shape[1] for img in images)
             
             # Масштабируем все изображения до одинаковой ширины
             resized = []
-            for img in self.images:
+            for img in images:
                 if img.shape[1] != max_width:
                     scale = max_width / img.shape[1]
                     new_height = int(img.shape[0] * scale)
@@ -78,15 +91,15 @@ class ImageStitcher:
             logger.error(f"Vertical stitching error: {e}")
             return None, str(e)
     
-    def _stitch_horizontal(self):
+    def _stitch_horizontal(self, images):
         """Горизонтальная конкатенация изображений"""
         try:
             # Находим максимальную высоту
-            max_height = max(img.shape[0] for img in self.images)
+            max_height = max(img.shape[0] for img in images)
             
             # Масштабируем все изображения до одинаковой высоты
             resized = []
-            for img in self.images:
+            for img in images:
                 if img.shape[0] != max_height:
                     scale = max_height / img.shape[0]
                     new_width = int(img.shape[1] * scale)
@@ -103,10 +116,10 @@ class ImageStitcher:
             logger.error(f"Horizontal stitching error: {e}")
             return None, str(e)
     
-    def _stitch_simple(self):
+    def _stitch_simple(self, images):
         """Простая сетка изображений"""
         try:
-            num_images = len(self.images)
+            num_images = len(images)
             
             # Определяем размер сетки
             cols = int(np.ceil(np.sqrt(num_images)))
@@ -115,12 +128,12 @@ class ImageStitcher:
             logger.info(f"Creating {rows}x{cols} grid for {num_images} images")
             
             # Находим размер для всех изображений
-            target_height = self.images[0].shape[0]
-            target_width = self.images[0].shape[1]
+            target_height = images[0].shape[0]
+            target_width = images[0].shape[1]
             
             # Масштабируем все изображения
             resized = []
-            for img in self.images:
+            for img in images:
                 img_resized = cv2.resize(img, (target_width, target_height))
                 resized.append(img_resized)
             
@@ -145,10 +158,11 @@ class ImageStitcher:
             return None, str(e)
     
     def _save_image(self, image, method):
-        timestamp = datetime.now().strftime('%Y%m%d_%H%M%S')
+        timestamp = datetime.now().strftime('%Y%m%d_%H%M%S_%f')
         filename = f"welding_{method}_{timestamp}.jpg"
         filepath = os.path.join(self.output_dir, filename)
-        cv2.imwrite(filepath, image, [cv2.IMWRITE_JPEG_QUALITY, 95])
+        if not cv2.imwrite(filepath, image, [cv2.IMWRITE_JPEG_QUALITY, 95]):
+            raise OSError("Не удалось сохранить JPEG")
         return filepath
     
     def _get_error_message(self, status):
@@ -160,9 +174,9 @@ class ImageStitcher:
         return errors.get(status, f"Unknown error: {status}")
     
     def clear(self):
-        count = len(self.images)
-        self.images.clear()
-        logger.info(f"Cleared {count} images")
-    
+        with self.lock:
+            self.images.clear()
+
     def get_count(self):
-        return len(self.images)
+        with self.lock:
+            return len(self.images)
