@@ -121,7 +121,7 @@ class ImageStitcher:
                         images, captures, reference_features, sift, matcher, index, anchor
                     )
                 if affine is not None:
-                    transforms[index] = transforms[anchor] @ np.vstack((affine, [0, 0, 1]))
+                    transforms[index] = transforms[anchor] @ affine
                     pending.remove(index)
                     break
             else:
@@ -131,16 +131,19 @@ class ImageStitcher:
     def _match_pair(self, views, features, sift, matcher, source, target):
         affine = self._match_translation(views[source], views[target])
         if affine is not None:
-            return affine
+            return np.vstack((affine, [0, 0, 1]))
         for index in (source, target):
             if index not in features:
                 features[index] = sift.detectAndCompute(views[index], None)
-        return self._match_frames(matcher, features[source], features[target])
+        return self._match_frames(matcher, features[source], features[target],
+                                  views[source].shape, views[target].shape)
 
     def _match_capture_context(self, images, captures, features, sift, matcher, source, target):
         source_area, source_view = captures[source]
         target_area, target_view = captures[target]
         if any(value is None for value in (source_area, source_view, target_area, target_view)):
+            return None
+        if all(images[index].shape[:2] == captures[index][0][:2][::-1] for index in (source, target)):
             return None
         views = {source: source_view, target: target_view}
         affine = self._match_pair(views, features, sift, matcher, source, target)
@@ -153,14 +156,15 @@ class ImageStitcher:
         for (width, height, x, y), view in ((source_area, source_view), (target_area, target_view)):
             sx, sy = view.shape[1] / width, view.shape[0] / height
             crop_to_view.append(np.array([[sx, 0, sx * x], [0, sy, sy * y], [0, 0, 1]]))
-        projected = np.linalg.inv(crop_to_view[1]) @ np.vstack((affine, [0, 0, 1])) @ crop_to_view[0]
+        projected = np.linalg.inv(crop_to_view[1]) @ affine @ crop_to_view[0]
         sh, sw = images[source].shape[:2]
         th, tw = images[target].shape[:2]
-        corners = np.float32([[0, 0], [sw, 0], [sw, sh], [0, sh]])
-        mapped = cv2.transform(corners[None], projected[:2])[0]
+        mapped = self._project_corners((sh, sw), projected)
+        if mapped is None:
+            return None
         target_bounds = np.float32([[0, 0], [tw, 0], [tw, th], [0, th]])
         area, _ = cv2.intersectConvexConvex(mapped, target_bounds)
-        return projected[:2] if area >= min(sw * sh, tw * th) * 0.02 else None
+        return projected if area >= min(sw * sh, tw * th) * 0.02 else None
 
     def _match_translation(self, source, target):
         height, width = source.shape
@@ -214,7 +218,7 @@ class ImageStitcher:
             return None
         return np.array([[1, 0, dx], [0, 1, dy]], dtype=float)
 
-    def _match_frames(self, matcher, source, target):
+    def _match_frames(self, matcher, source, target, source_shape, target_shape):
         source_points, source_descriptors = source
         target_points, target_descriptors = target
         if source_descriptors is None or target_descriptors is None:
@@ -235,23 +239,50 @@ class ImageStitcher:
         src = np.float32([source_points[m.queryIdx].pt for m in matches.values()])
         dst = np.float32([target_points[m.trainIdx].pt for m in matches.values()])
         affine, inliers = cv2.estimateAffinePartial2D(src, dst, method=cv2.RANSAC, ransacReprojThreshold=3)
-        if affine is None:
-            return None
+        similarity = None
+        count = 0 if inliers is None else int(inliers.sum())
+        if affine is not None and count >= max(8, len(matches) * 0.35):
+            spread = np.ptp(src[inliers.ravel().astype(bool)], axis=0)
+            if spread.max() >= 24 and spread.min() >= 6 and 0.5 <= np.hypot(*affine[:, 0]) <= 2:
+                similarity = np.vstack((affine, [0, 0, 1]))
+                if count >= len(matches) * 0.8:
+                    return similarity
+
+        perspective, inliers = cv2.findHomography(src, dst, cv2.USAC_MAGSAC, 3)
+        if perspective is None or inliers.sum() < max(10, len(matches) * 0.35, count + 3):
+            return similarity
         accepted = inliers.ravel().astype(bool)
-        if accepted.sum() < max(8, len(matches) * 0.35):
+        if any(cv2.contourArea(cv2.convexHull(points[accepted])) < np.prod(shape) * 0.01
+               for points, shape in ((src, source_shape), (dst, target_shape))):
+            return similarity
+        projected = self._project_corners(source_shape, perspective)
+        if projected is None:
+            return similarity
+        height, width = target_shape
+        target_bounds = np.float32([[0, 0], [width, 0], [width, height], [0, height]])
+        overlap, _ = cv2.intersectConvexConvex(projected, target_bounds)
+        return perspective if overlap >= min(np.prod(source_shape), width * height) * 0.08 else similarity
+
+    def _project_corners(self, shape, transform):
+        height, width = shape
+        corners = np.float32([[0, 0], [width, 0], [width, height], [0, height]])
+        depth = corners @ transform[2, :2] + transform[2, 2]
+        if not np.isfinite(depth).all() or depth.min() * depth.max() <= 0:
             return None
-        spread = np.ptp(src[accepted], axis=0)
-        if spread.max() < 24 or spread.min() < 6:
+        projected = cv2.perspectiveTransform(corners[None], transform)[0]
+        if not np.isfinite(projected).all() or not cv2.isContourConvex(projected):
             return None
-        scale = np.hypot(*affine[:, 0])
-        return affine if 0.5 <= scale <= 2.0 else None
+        if not 0.2 <= cv2.contourArea(projected, oriented=True) / (width * height) <= 5:
+            return None
+        return projected
 
     def _compose(self, images, transforms):
         bounds = []
         for index, image in enumerate(images):
             height, width = image.shape[:2]
-            corners = np.float32([[0, 0], [width, 0], [width, height], [0, height]])
-            projected = cv2.transform(corners[None], transforms[index][:2])[0]
+            projected = self._project_corners((height, width), transforms[index])
+            if projected is None:
+                raise ValueError("Unstable frame projection")
             # Snap numeric noise around exact pixel boundaries.
             bounds.append((np.floor(projected.min(axis=0) + 1e-4).astype(int),
                            np.ceil(projected.max(axis=0) - 1e-4).astype(int)))
@@ -268,16 +299,16 @@ class ImageStitcher:
             start, stop = bounds[index]
             x, y = start - origin
             w, h = map(int, stop - start)
-            affine = transforms[index][:2].copy()
-            affine[:, 2] -= start
+            to_region = np.array([[1, 0, -start[0]], [0, 1, -start[1]], [0, 0, 1]])
+            transform = to_region @ transforms[index]
             rows, cols = image.shape[:2]
             # Feather only the edges and keep positive weights on the full footprint.
             dx = np.minimum(np.arange(cols) + 1, cols - np.arange(cols))
             dy = np.minimum(np.arange(rows) + 1, rows - np.arange(rows))
             weight = np.minimum(np.minimum(dx[None, :], dy[:, None]), 48).astype(np.float32) / 48
             region = np.s_[y:y+h, x:x+w]
-            weights[region] += cv2.warpAffine(weight, affine, (w, h))
-            pixels[region] += cv2.warpAffine(image * weight[:, :, None], affine, (w, h))
+            weights[region] += cv2.warpPerspective(weight, transform, (w, h))
+            pixels[region] += cv2.warpPerspective(image * weight[:, :, None], transform, (w, h))
 
         np.divide(pixels, np.maximum(weights[:, :, None], 1e-8), out=pixels)
         return np.clip(pixels, 0, 255, out=pixels).astype(np.uint8)

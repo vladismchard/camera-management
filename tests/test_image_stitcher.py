@@ -106,3 +106,17 @@ class ImageStitcherTests(unittest.TestCase):
         result, error = self.stitcher.stitch(ids)
         self.assertIsNone(result)
         self.assertIn('позициях 2.', error)
+
+    def test_perspective_alignment_preserves_all_tilted_frames(self):
+        left = self.scene[:440, :670]
+        right = self.scene[:440, 450:1120]
+        height, width = right.shape[:2]
+        original = np.float32([[0, 0], [width - 1, 0], [width - 1, height - 1], [0, height - 1]])
+        tilted = np.float32([[12, 40], [width - 35, 8], [width - 3, height - 20], [50, height - 4]])
+        right = cv2.warpPerspective(right, cv2.getPerspectiveTransform(original, tilted), (width, height))
+        transforms = self.stitcher._register_frames([left, right], [(None, None)] * 2)
+        self.assertIn(1, transforms)
+        self.assertGreater(np.max(np.abs(transforms[1][2, :2])), 1e-5)
+        result, error = self.stitch([left, right])
+        self.assertIsNotNone(result, error)
+        self.assertGreater(result.shape[1], 1100)
