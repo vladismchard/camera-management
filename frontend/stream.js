@@ -328,7 +328,7 @@ class CameraWorkbench {
         ui.downloadResult.hidden = true;
         ui.stitchMessage.textContent = 'Склейка…';
         try {
-            const data = await this.request('/stitch?method=' + ui.stitchMethod.value, 'POST', { frame_ids: frameIds });
+            const data = await this.request('/stitch', 'POST', { frame_ids: frameIds });
             const image = this.apiUrl + '/stitched/' + encodeURIComponent(data.filename);
             ui.stitchedResult.src = image;
             ui.stitchedResult.hidden = false;

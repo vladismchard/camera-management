@@ -56,17 +56,10 @@
             <section class="card result-panel" aria-labelledby="resultTitle">
                 <h2 id="resultTitle">Результат склейки</h2>
                 <form class="work-actions" id="stitchForm">
-                    <label for="stitchMethod">Способ</label>
-                    <select id="stitchMethod" class="select">
-                        <option value="horizontal">Горизонтально</option>
-                        <option value="vertical">Вертикально</option>
-                        <option value="panorama">Панорама</option>
-                        <option value="grid">Сетка</option>
-                    </select>
-                    <button class="btn btn-primary" id="stitchBtn" type="submit" disabled>Склеить</button>
+                    <button class="btn btn-primary" id="stitchBtn" type="submit" disabled>Склеить автоматически</button>
                     <a class="btn btn-success" id="downloadResult" hidden>Скачать JPEG</a>
                 </form>
-                <p class="work-message" id="stitchMessage" role="status">Выберите минимум два кадра.</p>
+                <p class="work-message" id="stitchMessage" role="status">Выберите минимум два кадра с перекрытием.</p>
                 <img id="stitchedResult" alt="Предпросмотр склейки" hidden>
             </section>
             <section class="card frame-panel" aria-labelledby="framesTitle">

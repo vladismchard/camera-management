@@ -311,15 +311,12 @@ def stitch():
     if count < 2:
         return jsonify({'error': f'Нужно минимум 2 изображения, сейчас {count}'}), 400
 
-    method = request.args.get('method', 'horizontal')
-    if method not in ('horizontal', 'vertical', 'grid', 'panorama'):
-        return jsonify({'error': 'Неизвестный способ склейки'}), 400
     try:
-        stitched, result = stitcher.stitch(
-            method=method, frame_ids=frame_ids if 'frame_ids' in data else None
-        )
+        stitched, result = stitcher.stitch(frame_ids=frame_ids)
     except KeyError:
         return jsonify({'error': 'Один из выбранных кадров уже удалён'}), 409
+    except OSError as error:
+        return jsonify({'error': str(error)}), 500
 
     if stitched is not None:
         return jsonify({
@@ -327,7 +324,7 @@ def stitch():
             'filepath': result,
             'filename': os.path.basename(result),
             'count': count,
-            'method': method
+            'method': 'auto'
         })
     return jsonify({'error': result}), 422
 
