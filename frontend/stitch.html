@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Склейка · Контроль сварного шва</title>
+    <title>Склейка</title>
     <link rel="stylesheet" href="style.css">
     <script src="zoom.js" defer></script>
     <script src="stream.js" defer></script>
@@ -11,37 +11,64 @@
 <body class="workbench">
     <div class="container">
         <header class="work-header">
-            <h1>Контроль сварного шва</h1>
             <nav class="navbar" aria-label="Экраны">
                 <a href="index.html" class="nav-link">Съёмка</a>
                 <a href="stitch.html" class="nav-link active" aria-current="page">Склейка</a>
             </nav>
         </header>
         <main class="work-grid work-grid-stitch">
+            <section class="card result-panel" aria-labelledby="resultTitle">
+                <div class="panel-heading result-heading">
+                    <h2 id="resultTitle">Результат</h2>
+                    <form class="work-actions" id="stitchForm">
+                        <a class="btn" id="downloadResult" hidden>Скачать JPEG</a>
+                        <button class="btn btn-primary" id="stitchBtn" type="submit" disabled>Склеить автоматически</button>
+                    </form>
+                </div>
+                <div class="result-preview">
+                    <p class="panel-empty" id="emptyResult">Здесь появится склейка</p>
+                    <a id="openResult" target="_blank" rel="noopener" title="Открыть в полном размере" hidden>
+                        <img id="stitchedResult" alt="Открыть результат склейки в полном размере">
+                    </a>
+                </div>
+                <p class="work-message" id="stitchMessage" role="status">Выберите минимум два кадра с перекрытием.</p>
+            </section>
+            <section class="card frame-panel" aria-labelledby="framesTitle">
+                <div class="panel-heading">
+                    <h2 id="framesTitle">Подборка</h2>
+                    <span class="camera-state" id="frameCount"></span>
+                </div>
+                <p class="panel-empty" id="emptyFrames">Загрузка кадров…</p>
+                <ol class="frame-list" id="frameList"></ol>
+                <div class="work-actions frame-actions">
+                    <a class="btn" href="#cameraTitle">Добавить кадр</a>
+                    <button type="button" class="btn" id="clearFrames" disabled>Очистить подборку</button>
+                </div>
+                <p class="work-message" id="frameMessage" role="status"></p>
+            </section>
             <section class="card camera-panel" aria-labelledby="cameraTitle">
                 <div class="panel-heading">
-                    <h2 id="cameraTitle">Камера</h2>
+                    <h2 id="cameraTitle">Дополнительные кадры</h2>
                     <span class="camera-state" id="cameraState" role="status">Подключение…</span>
                 </div>
                 <div class="camera-view">
                     <img id="stream" alt="Видеопоток с камеры" hidden>
                     <button type="button" class="btn" id="retryCamera" hidden>Повторить подключение</button>
                 </div>
-                <div class="work-actions" aria-label="Приближение">
-                    <button type="button" class="btn zoom-button" id="zoomOut" aria-label="Отдалить" disabled>−</button>
-                    <button type="button" class="btn zoom-button" id="zoomIn" aria-label="Приблизить" disabled>+</button>
-                    <button type="button" class="btn" id="zoomReset" disabled>Сбросить</button>
-                    <output id="zoomLevel">1,0×</output>
-                </div>
-                <p class="work-muted zoom-hint">Колесо мыши приближает кадр, перетаскивание сдвигает область.</p>
-                <div class="focus-readout">
-                    <strong id="focusStatus" role="status">Резкость не проверена</strong>
-                    <span class="work-muted">Резкость <output id="variance">—</output> · Порог <output id="threshold">—</output></span>
-                </div>
-                <div class="work-actions">
-                    <button type="button" class="btn" id="checkFocusBtn" disabled>Проверить резкость</button>
+                <div class="camera-toolbar">
+                    <div class="zoom-controls" role="group" aria-label="Приближение">
+                        <button type="button" class="btn zoom-button" id="zoomOut" aria-label="Отдалить" disabled>−</button>
+                        <output id="zoomLevel" aria-label="Масштаб">1,0×</output>
+                        <button type="button" class="btn zoom-button" id="zoomIn" aria-label="Приблизить" disabled>+</button>
+                        <button type="button" class="btn" id="zoomReset" title="Показать весь кадр" disabled>Сбросить</button>
+                    </div>
+                    <div class="focus-readout">
+                        <strong id="focusStatus" role="status">Ожидание кадра</strong>
+                        <span>Резкость <output id="variance">—</output> / <span class="visually-hidden">порог </span><output id="threshold">—</output></span>
+                    </div>
                     <button type="button" class="btn btn-primary" id="captureBtn" disabled>Снять кадр</button>
                 </div>
+                <p class="work-message camera-message" id="cameraMessage" role="status"></p>
                 <details class="focus-settings">
                     <summary>Настройки резкости</summary>
                     <form id="focusSettings" class="work-actions">
@@ -51,30 +78,8 @@
                         <input type="number" id="baseThreshold" min="0" step="any" required disabled>
                         <button type="submit" class="btn" id="applyThreshold" disabled>Применить</button>
                     </form>
+                    <p class="work-muted zoom-hint">Колесо мыши меняет масштаб. Перетаскивание сдвигает область.</p>
                 </details>
-                <p class="work-message" id="cameraMessage" role="status"></p>
-            </section>
-            <section class="card result-panel" aria-labelledby="resultTitle">
-                <h2 id="resultTitle">Результат склейки</h2>
-                <form class="work-actions" id="stitchForm">
-                    <button class="btn btn-primary" id="stitchBtn" type="submit" disabled>Склеить автоматически</button>
-                    <a class="btn btn-success" id="downloadResult" hidden>Скачать JPEG</a>
-                </form>
-                <p class="work-message" id="stitchMessage" role="status">Выберите минимум два кадра с перекрытием.</p>
-                <img id="stitchedResult" alt="Предпросмотр склейки" hidden>
-            </section>
-            <section class="card frame-panel" aria-labelledby="framesTitle">
-                <div class="panel-heading">
-                    <h2 id="framesTitle">Кадры</h2>
-                    <span class="camera-state" id="frameCount"></span>
-                </div>
-                <p class="work-muted" id="emptyFrames">Загрузка кадров…</p>
-                <ol class="frame-list" id="frameList"></ol>
-                <div class="work-actions">
-                    <a class="btn" href="index.html">Вернуться к съёмке</a>
-                    <button type="button" class="btn" id="clearFrames" disabled>Очистить подборку</button>
-                </div>
-                <p class="work-message" id="frameMessage" role="status"></p>
             </section>
         </main>
     </div>

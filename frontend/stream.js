@@ -13,8 +13,7 @@ class CameraWorkbench {
         ui.zoomIn.addEventListener('click', () => this.zoom.scale(1 / 1.25));
         ui.zoomOut.addEventListener('click', () => this.zoom.scale(1.25));
         ui.zoomReset.addEventListener('click', () => this.zoom.reset());
-        ui.checkFocusBtn?.addEventListener('click', () => this.inspect(false));
-        ui.captureBtn.addEventListener('click', () => this.inspect(true));
+        ui.captureBtn.addEventListener('click', () => this.capture());
         ui.stream.addEventListener('error', () => this.cameraOffline());
         ui.focusSettings.addEventListener('submit', event => {
             event.preventDefault();
@@ -59,6 +58,7 @@ class CameraWorkbench {
         const ui = this.ui;
         ui.retryCamera.hidden = true;
         ui.cameraState.textContent = 'Подключение…';
+        ui.cameraState.dataset.connection = 'pending';
         try {
             const { dimensions, zoom_area: area } = await this.request('/health');
             if (this.zoom) {
@@ -81,6 +81,7 @@ class CameraWorkbench {
             ui.stream.src = this.apiUrl + '/stream?t=' + Date.now();
             ui.stream.hidden = false;
             ui.cameraState.textContent = 'Подключена';
+            ui.cameraState.dataset.connection = 'ready';
             ui.cameraMessage.textContent = '';
             this.updateButtons();
         } catch {
@@ -95,6 +96,7 @@ class CameraWorkbench {
         this.ui.stream.hidden = true;
         this.ui.retryCamera.hidden = false;
         this.ui.cameraState.textContent = 'Недоступна';
+        this.ui.cameraState.dataset.connection = 'offline';
         this.showFocus();
         this.updateButtons();
     }
@@ -109,7 +111,6 @@ class CameraWorkbench {
         const cameraAvailable = this.cameraReady && !this.inspecting;
         for (const button of [ui.zoomIn, ui.zoomOut, ui.zoomReset]) button.disabled = !cameraAvailable;
         const focusAvailable = cameraAvailable && !this.zoomBusy && !this.settingsBusy;
-        if (ui.checkFocusBtn) ui.checkFocusBtn.disabled = !focusAvailable;
         ui.captureBtn.disabled = !focusAvailable || this.focusPending || !this.framesReady || this.editingFrames;
         if (this.zoom) this.zoom.locked = !cameraAvailable;
         ui.clearFrames.disabled = !this.frames.length || this.inspecting || this.editingFrames;
@@ -119,34 +120,29 @@ class CameraWorkbench {
     showFocus(focused, variance, threshold, calibrating = false) {
         const ui = this.ui;
         ui.focusStatus.textContent = calibrating ? 'Настраивается автопорог' :
-            focused === undefined ? 'Резкость не проверена' : focused ? 'Резко' : 'Размыто';
+            focused === undefined ? 'Ожидание кадра' : focused ? 'Резко' : 'Размыто';
         ui.focusStatus.dataset.focus = calibrating || focused === undefined ? '' : String(focused);
         ui.variance.textContent = variance === undefined ? '—' : variance.toFixed(2);
         ui.threshold.textContent = threshold == null ? '—' : threshold.toFixed(2);
     }
 
-    async inspect(capture) {
+    async capture() {
         this.inspecting = true;
         this.cameraFrame++;
         this.updateButtons();
         const ui = this.ui;
-        ui.cameraMessage.textContent = capture ? 'Съёмка…' : 'Проверка…';
+        ui.cameraMessage.textContent = 'Съёмка…';
         try {
-            const data = await this.request(capture ? '/capture' : '/focus/check', 'POST');
-            if (capture) {
-                const accepted = data.status === 'success';
-                const calibrating = data.reason === 'calibrating';
-                this.showFocus(accepted, data.variance, data.threshold, calibrating);
-                if (accepted) {
-                    this.frames.push(data.frame_id);
-                    this.renderFrames();
-                }
-                ui.cameraMessage.textContent = accepted ? 'Кадр добавлен в подборку.' :
-                    calibrating ? 'Подождите, пока рассчитается автопорог.' : 'Кадр размыт. Поправьте фокус и снимите ещё раз.';
-            } else {
-                this.showFocus(data.is_focused, data.variance, data.adaptive_threshold, data.calibrating);
-                ui.cameraMessage.textContent = '';
+            const data = await this.request('/capture', 'POST');
+            const accepted = data.status === 'success';
+            const calibrating = data.reason === 'calibrating';
+            this.showFocus(accepted, data.variance, data.threshold, calibrating);
+            if (accepted) {
+                this.frames.push(data.frame_id);
+                this.renderFrames();
             }
+            ui.cameraMessage.textContent = accepted ? 'Кадр добавлен.' :
+                calibrating ? 'Подождите, пока рассчитается автопорог.' : 'Кадр размыт. Поправьте фокус и снимите ещё раз.';
         } catch (error) {
             this.showFocus();
             ui.cameraMessage.textContent = error.message;
@@ -301,7 +297,7 @@ class CameraWorkbench {
         });
         ui.frameList.replaceChildren(...cards);
         ui.emptyFrames.hidden = Boolean(this.frames.length);
-        ui.emptyFrames.textContent = 'Снимите первый кадр, чтобы начать подборку.';
+        ui.emptyFrames.textContent = 'Снятые кадры появятся здесь.';
         this.updateFrameCount();
         this.updateButtons();
     }
@@ -310,7 +306,6 @@ class CameraWorkbench {
         const ui = this.ui;
         ui.frameCount.textContent = ui.stitchBtn ? this.selectedFrames().length + ' из ' + this.frames.length : this.frames.length;
         if (ui.toStitch) {
-            ui.toStitch.textContent = 'К склейке · ' + this.frames.length;
             ui.toStitch.setAttribute('aria-disabled', String(this.frames.length < 2));
         }
     }
@@ -352,18 +347,23 @@ class CameraWorkbench {
         if (this.stitching || frameIds.length < 2) return;
         this.stitching = true;
         this.updateButtons();
-        ui.stitchedResult.hidden = true;
+        ui.openResult.hidden = true;
+        ui.emptyResult.hidden = false;
+        ui.emptyResult.textContent = 'Собираем изображение…';
         ui.downloadResult.hidden = true;
         ui.stitchMessage.textContent = 'Склейка…';
         try {
             const data = await this.request('/stitch', 'POST', { frame_ids: frameIds });
             const image = this.apiUrl + '/stitched/' + encodeURIComponent(data.filename);
             ui.stitchedResult.src = image;
-            ui.stitchedResult.hidden = false;
+            ui.openResult.href = image;
+            ui.openResult.hidden = false;
+            ui.emptyResult.hidden = true;
             ui.downloadResult.href = image + '?download=1';
             ui.downloadResult.hidden = false;
-            ui.stitchMessage.textContent = 'Обработано кадров: ' + data.count + '.';
+            ui.stitchMessage.textContent = 'В склейке кадров: ' + data.count + '.';
         } catch (error) {
+            ui.emptyResult.textContent = 'Здесь появится склейка';
             ui.stitchMessage.textContent = error.message;
         } finally {
             this.stitching = false;
