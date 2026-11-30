@@ -1,0 +1,54 @@
+import tempfile
+import unittest
+from pathlib import Path
+
+import cv2
+import numpy as np
+
+from image_stitcher import ImageStitcher
+
+
+class ImageStitcherTests(unittest.TestCase):
+    def setUp(self):
+        self.output = tempfile.TemporaryDirectory()
+        self.addCleanup(self.output.cleanup)
+        self.stitcher = ImageStitcher(self.output.name)
+        rng = np.random.default_rng(182)
+        texture = rng.integers(25, 230, (600, 1120, 3), dtype=np.uint8)
+        self.scene = cv2.GaussianBlur(texture, (5, 5), 0.8)
+
+    def stitch(self, frames):
+        return self.stitcher.stitch([self.stitcher.add_image(frame) for frame in frames])
+
+    def test_all_horizontal_ends_remain_with_frames_out_of_order(self):
+        result, path = self.stitch([
+            self.scene[:360, 630:1120],
+            self.scene[:360, :490],
+            self.scene[:360, 210:700],
+            self.scene[:360, 420:910],
+        ])
+        self.assertIsNotNone(result, path)
+        self.assertTrue(Path(path).is_file())
+        self.assertGreaterEqual(result.shape[1], 1118)
+        self.assertLessEqual(result.shape[1], 1123)
+        for x, expected_x in ((20, 20), (result.shape[1] - 20, 1100)):
+            expected = self.scene[55:82, expected_x:expected_x + 12]
+            vicinity = result[52:85, x - 3:x + 15]
+            correlation = cv2.matchTemplate(vicinity, expected, cv2.TM_CCOEFF_NORMED)
+            self.assertGreater(correlation.max(), 0.9)
+
+    def test_vertical_capture_keeps_top_and_bottom(self):
+        result, error = self.stitch([self.scene[:380, :440], self.scene[220:, :440]])
+        self.assertIsNotNone(result, error)
+        self.assertGreaterEqual(result.shape[0], 598)
+        self.assertLessEqual(result.shape[0], 603)
+
+    def test_disconnected_frame_is_reported_and_no_partial_file_is_saved(self):
+        result, error = self.stitch([
+            self.scene[:360, :490],
+            np.full((360, 490, 3), 128, dtype=np.uint8),
+            self.scene[:360, 210:700],
+        ])
+        self.assertIsNone(result)
+        self.assertIn('позициях 2.', error)
+        self.assertEqual(list(Path(self.output.name).glob('*.jpg')), [])

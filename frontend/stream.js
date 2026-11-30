@@ -12,14 +12,14 @@ class CameraWorkbench {
         ui.zoomIn.addEventListener('click', () => this.zoom.scale(1 / 1.25));
         ui.zoomOut.addEventListener('click', () => this.zoom.scale(1.25));
         ui.zoomReset.addEventListener('click', () => this.zoom.reset());
-        ui.checkFocusBtn.addEventListener('click', () => this.inspect(false));
+        ui.checkFocusBtn?.addEventListener('click', () => this.inspect(false));
         ui.captureBtn.addEventListener('click', () => this.inspect(true));
         ui.stream.addEventListener('error', () => this.cameraOffline());
         ui.focusSettings.addEventListener('submit', event => {
             event.preventDefault();
             this.saveFocusSettings('/focus/threshold', { base_threshold: ui.baseThreshold.valueAsNumber });
         });
-        ui.autoFocusMode.addEventListener('change', () => {
+        ui.autoFocusMode?.addEventListener('change', () => {
             this.saveFocusSettings('/focus/mode', { auto_mode: ui.autoFocusMode.checked });
         });
         ui.toStitch?.addEventListener('click', event => {
@@ -102,8 +102,9 @@ class CameraWorkbench {
         const ui = this.ui;
         const cameraAvailable = this.cameraReady && !this.inspecting;
         for (const button of [ui.zoomIn, ui.zoomOut, ui.zoomReset]) button.disabled = !cameraAvailable;
-        ui.checkFocusBtn.disabled = !cameraAvailable || this.zoomBusy || this.settingsBusy;
-        ui.captureBtn.disabled = ui.checkFocusBtn.disabled || !this.framesReady || this.editingFrames;
+        const focusAvailable = cameraAvailable && !this.zoomBusy && !this.settingsBusy;
+        if (ui.checkFocusBtn) ui.checkFocusBtn.disabled = !focusAvailable;
+        ui.captureBtn.disabled = !focusAvailable || !this.framesReady || this.editingFrames;
         if (this.zoom) this.zoom.locked = !cameraAvailable;
         ui.clearFrames.disabled = !this.frames.length || this.inspecting || this.editingFrames;
         if (ui.stitchBtn) ui.stitchBtn.disabled = this.stitching || this.editingFrames || this.selectedFrames().length < 2;
@@ -147,8 +148,11 @@ class CameraWorkbench {
     }
 
     async loadFocusSettings() {
-        const [mode, config] = await Promise.all([this.request('/focus/mode'), this.request('/focus/threshold')]);
-        this.ui.autoFocusMode.checked = mode.auto_mode;
+        const [config, mode] = await Promise.all([
+            this.request('/focus/threshold'),
+            this.ui.autoFocusMode ? this.request('/focus/mode') : null
+        ]);
+        if (mode) this.ui.autoFocusMode.checked = mode.auto_mode;
         this.ui.baseThreshold.value = config.base_threshold;
         this.setSettingsBusy(false);
     }
@@ -156,7 +160,7 @@ class CameraWorkbench {
     setSettingsBusy(busy) {
         this.settingsBusy = busy;
         for (const input of [this.ui.autoFocusMode, this.ui.baseThreshold, this.ui.applyThreshold]) {
-            input.disabled = busy;
+            if (input) input.disabled = busy;
         }
         this.updateButtons();
     }
@@ -181,14 +185,15 @@ class CameraWorkbench {
     }
 
     async pollFocus() {
-        if (!this.ui.autoFocusMode.checked || !this.cameraReady || this.zoomBusy
+        const liveCheck = !this.ui.checkFocusBtn;
+        if ((!liveCheck && !this.ui.autoFocusMode.checked) || !this.cameraReady || this.zoomBusy
             || this.inspecting || this.settingsBusy || this.polling) return;
         this.polling = true;
         const frame = this.cameraFrame;
         try {
-            const data = await this.request('/metrics');
-            if (frame === this.cameraFrame && data.history_size) {
-                this.showFocus(data.is_focused, data.current_variance, data.adaptive_threshold);
+            const data = liveCheck ? await this.request('/focus/check', 'POST') : await this.request('/metrics');
+            if (frame === this.cameraFrame && (liveCheck || data.history_size)) {
+                this.showFocus(data.is_focused, liveCheck ? data.variance : data.current_variance, data.adaptive_threshold);
             }
         } catch {
             if (frame === this.cameraFrame) this.showFocus();

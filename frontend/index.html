@@ -39,13 +39,11 @@
                     <span class="work-muted">Резкость <output id="variance">—</output> · Порог <output id="threshold">—</output></span>
                 </div>
                 <div class="work-actions">
-                    <button type="button" class="btn" id="checkFocusBtn" disabled>Проверить резкость</button>
                     <button type="button" class="btn btn-primary" id="captureBtn" disabled>Снять кадр</button>
                 </div>
                 <details class="focus-settings">
                     <summary>Настройки резкости</summary>
                     <form id="focusSettings" class="work-actions">
-                        <label><input type="checkbox" id="autoFocusMode" disabled> Автоматическая проверка</label>
                         <label for="baseThreshold">Базовый порог</label>
                         <input type="number" id="baseThreshold" min="0" step="any" required disabled>
                         <button type="submit" class="btn" id="applyThreshold" disabled>Применить</button>
