@@ -1,11 +1,12 @@
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 import cv2
 import numpy as np
 
-from image_stitcher import ImageStitcher
+from image_stitcher import ImageStitcher, MARKER_DICTIONARY
 
 
 class ImageStitcherTests(unittest.TestCase):
@@ -79,3 +80,20 @@ class ImageStitcherTests(unittest.TestCase):
         result, error = self.stitcher.stitch(ids, fixed_camera=True)
         self.assertIsNone(result)
         self.assertIn('позициях 2.', error)
+
+    def test_moving_camera_aligns_smooth_surface_using_shared_markers(self):
+        scene = np.full((340, 960), 235, dtype=np.uint8)
+        dictionary = cv2.aruco.getPredefinedDictionary(MARKER_DICTIONARY)
+        for key, x in enumerate((355, 625)):
+            scene[125:193, x:x+68] = cv2.aruco.generateImageMarker(dictionary, key, 68)
+        frames = [scene[:, :510], scene[:, 250:760], scene[:, 450:]]
+        frames[1] = cv2.warpAffine(frames[1], cv2.getRotationMatrix2D((255, 170), 3, 1.0),
+                                   (510, 340), borderValue=235)
+        with (
+            patch.object(self.stitcher, '_match_translation', return_value=None),
+            patch.object(self.stitcher, '_match_frames', return_value=None),
+        ):
+            result, error = self.stitch([cv2.cvtColor(frame, cv2.COLOR_GRAY2BGR) for frame in frames])
+        self.assertIsNotNone(result, error)
+        self.assertGreaterEqual(result.shape[1], 955)
+        self.assertLessEqual(result.shape[1], 980)

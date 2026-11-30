@@ -8,6 +8,7 @@ from threading import Lock
 from uuid import uuid4
 
 logger = logging.getLogger(__name__)
+MARKER_DICTIONARY = cv2.aruco.DICT_4X4_50
 
 class ImageStitcher:
     MAX_RESULT_PIXELS = 24_000_000
@@ -91,6 +92,15 @@ class ImageStitcher:
 
     def _register_frames(self, images):
         gray = [cv2.cvtColor(image, cv2.COLOR_BGR2GRAY) for image in images]
+        dictionary = cv2.aruco.getPredefinedDictionary(MARKER_DICTIONARY)
+        parameters = cv2.aruco.DetectorParameters()
+        parameters.cornerRefinementMethod = cv2.aruco.CORNER_REFINE_SUBPIX
+        marker_detector = cv2.aruco.ArucoDetector(dictionary, parameters)
+        markers = []
+        for image in gray:
+            corners, ids, _ = marker_detector.detectMarkers(image)
+            markers.append({int(key): points.reshape(4, 2)
+                            for key, points in zip(ids.ravel(), corners)} if ids is not None else {})
         sift = cv2.SIFT_create(nfeatures=3500)
         features = {}
         matcher = cv2.BFMatcher(cv2.NORM_L2)
@@ -104,7 +114,9 @@ class ImageStitcher:
                            if (index, anchor) not in attempted)
             for _, index, anchor in pairs:
                 attempted.add((index, anchor))
-                affine = self._match_translation(gray[index], gray[anchor])
+                affine = self._match_markers(markers[index], markers[anchor])
+                if affine is None:
+                    affine = self._match_translation(gray[index], gray[anchor])
                 if affine is None:
                     for frame in (index, anchor):
                         if frame not in features:
@@ -117,6 +129,17 @@ class ImageStitcher:
             else:
                 break
         return transforms
+
+    def _match_markers(self, source, target):
+        common = sorted(source.keys() & target.keys())
+        if not common:
+            return None
+        src = np.concatenate([source[key] for key in common])
+        dst = np.concatenate([target[key] for key in common])
+        affine, inliers = cv2.estimateAffinePartial2D(src, dst, method=cv2.RANSAC, ransacReprojThreshold=3)
+        if affine is None or inliers.sum() < max(4, len(src) * 0.75):
+            return None
+        return affine
 
     def _match_translation(self, source, target):
         height, width = source.shape
