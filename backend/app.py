@@ -206,7 +206,9 @@ def capture():
                 'count': stitcher.get_count()
             })
 
-        reference = cv2.cvtColor(cv2.resize(full_frame, (160, 90), interpolation=cv2.INTER_AREA),
+        reference_width = min(width, 640)
+        reference_height = max(1, round(height * reference_width / width))
+        reference = cv2.cvtColor(cv2.resize(full_frame, (reference_width, reference_height), interpolation=cv2.INTER_AREA),
                                  cv2.COLOR_BGR2GRAY)
         frame_id = stitcher.add_image(frame, capture_area=(width, height, x, y), scene_reference=reference)
         count = stitcher.get_count()

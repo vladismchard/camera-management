@@ -8,7 +8,6 @@ from threading import Lock
 from uuid import uuid4
 
 logger = logging.getLogger(__name__)
-MARKER_DICTIONARY = cv2.aruco.DICT_4X4_50
 
 class ImageStitcher:
     MAX_RESULT_PIXELS = 24_000_000
@@ -53,7 +52,7 @@ class ImageStitcher:
         try:
             transforms = self._register_capture_positions(images, captures)
             if len(transforms) != len(images):
-                transforms = self._register_frames(images)
+                transforms = self._register_frames(images, captures)
             missing = [str(index + 1) for index in range(len(images)) if index not in transforms]
             if missing:
                 return None, (
@@ -77,9 +76,9 @@ class ImageStitcher:
                 or len({area[:2] for area in areas}) != 1
                 or len({area[2:] for area in areas}) < 2):
             return {}
-        first = references[0]
+        first = cv2.resize(references[0], (160, 90), interpolation=cv2.INTER_AREA)
         for reference in references[1:]:
-            difference = cv2.absdiff(first, reference)
+            difference = cv2.absdiff(first, cv2.resize(reference, (160, 90), interpolation=cv2.INTER_AREA))
             if difference.mean() > 2.5 or np.percentile(difference, 95) > 8:
                 return {}
 
@@ -100,19 +99,11 @@ class ImageStitcher:
                     neighbors.append(index)
         return transforms
 
-    def _register_frames(self, images):
+    def _register_frames(self, images, captures):
         gray = [cv2.cvtColor(image, cv2.COLOR_BGR2GRAY) for image in images]
-        dictionary = cv2.aruco.getPredefinedDictionary(MARKER_DICTIONARY)
-        parameters = cv2.aruco.DetectorParameters()
-        parameters.cornerRefinementMethod = cv2.aruco.CORNER_REFINE_SUBPIX
-        marker_detector = cv2.aruco.ArucoDetector(dictionary, parameters)
-        markers = []
-        for image in gray:
-            corners, ids, _ = marker_detector.detectMarkers(image)
-            markers.append({int(key): points.reshape(4, 2)
-                            for key, points in zip(ids.ravel(), corners)} if ids is not None else {})
         sift = cv2.SIFT_create(nfeatures=3500)
         features = {}
+        reference_features = {}
         matcher = cv2.BFMatcher(cv2.NORM_L2)
         transforms = {0: np.eye(3)}
         pending = set(range(1, len(images)))
@@ -124,14 +115,11 @@ class ImageStitcher:
                            if (index, anchor) not in attempted)
             for _, index, anchor in pairs:
                 attempted.add((index, anchor))
-                affine = self._match_markers(markers[index], markers[anchor])
+                affine = self._match_pair(gray, features, sift, matcher, index, anchor)
                 if affine is None:
-                    affine = self._match_translation(gray[index], gray[anchor])
-                if affine is None:
-                    for frame in (index, anchor):
-                        if frame not in features:
-                            features[frame] = sift.detectAndCompute(gray[frame], None)
-                    affine = self._match_frames(matcher, features[index], features[anchor])
+                    affine = self._match_capture_context(
+                        images, captures, reference_features, sift, matcher, index, anchor
+                    )
                 if affine is not None:
                     transforms[index] = transforms[anchor] @ np.vstack((affine, [0, 0, 1]))
                     pending.remove(index)
@@ -140,16 +128,39 @@ class ImageStitcher:
                 break
         return transforms
 
-    def _match_markers(self, source, target):
-        common = sorted(source.keys() & target.keys())
-        if not common:
+    def _match_pair(self, views, features, sift, matcher, source, target):
+        affine = self._match_translation(views[source], views[target])
+        if affine is not None:
+            return affine
+        for index in (source, target):
+            if index not in features:
+                features[index] = sift.detectAndCompute(views[index], None)
+        return self._match_frames(matcher, features[source], features[target])
+
+    def _match_capture_context(self, images, captures, features, sift, matcher, source, target):
+        source_area, source_view = captures[source]
+        target_area, target_view = captures[target]
+        if any(value is None for value in (source_area, source_view, target_area, target_view)):
             return None
-        src = np.concatenate([source[key] for key in common])
-        dst = np.concatenate([target[key] for key in common])
-        affine, inliers = cv2.estimateAffinePartial2D(src, dst, method=cv2.RANSAC, ransacReprojThreshold=3)
-        if affine is None or inliers.sum() < max(4, len(src) * 0.75):
+        views = {source: source_view, target: target_view}
+        affine = self._match_pair(views, features, sift, matcher, source, target)
+        if affine is None:
             return None
-        return affine
+
+        # Convert crop pixels to context pixels before matching, then back to
+        # the target crop's coordinate system.
+        crop_to_view = []
+        for (width, height, x, y), view in ((source_area, source_view), (target_area, target_view)):
+            sx, sy = view.shape[1] / width, view.shape[0] / height
+            crop_to_view.append(np.array([[sx, 0, sx * x], [0, sy, sy * y], [0, 0, 1]]))
+        projected = np.linalg.inv(crop_to_view[1]) @ np.vstack((affine, [0, 0, 1])) @ crop_to_view[0]
+        sh, sw = images[source].shape[:2]
+        th, tw = images[target].shape[:2]
+        corners = np.float32([[0, 0], [sw, 0], [sw, sh], [0, sh]])
+        mapped = cv2.transform(corners[None], projected[:2])[0]
+        target_bounds = np.float32([[0, 0], [tw, 0], [tw, th], [0, th]])
+        area, _ = cv2.intersectConvexConvex(mapped, target_bounds)
+        return projected[:2] if area >= min(sw * sh, tw * th) * 0.02 else None
 
     def _match_translation(self, source, target):
         height, width = source.shape

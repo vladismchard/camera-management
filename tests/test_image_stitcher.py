@@ -1,12 +1,11 @@
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
 
 import cv2
 import numpy as np
 
-from image_stitcher import ImageStitcher, MARKER_DICTIONARY
+from image_stitcher import ImageStitcher
 
 
 class ImageStitcherTests(unittest.TestCase):
@@ -83,23 +82,27 @@ class ImageStitcherTests(unittest.TestCase):
         self.assertIsNone(result)
         self.assertIn('позициях 2.', error)
 
-    def test_moving_camera_aligns_smooth_surface_using_shared_markers(self):
-        scene = np.full((340, 960), 235, dtype=np.uint8)
-        dictionary = cv2.aruco.getPredefinedDictionary(MARKER_DICTIONARY)
-        for key, x in enumerate((355, 625)):
-            scene[125:193, x:x+68] = cv2.aruco.generateImageMarker(dictionary, key, 68)
-        frames = [scene[:, :510], scene[:, 250:760], scene[:, 450:]]
-        frames[1] = cv2.warpAffine(frames[1], cv2.getRotationMatrix2D((255, 170), 3, 1.0),
-                                   (510, 340), borderValue=235)
-        with (
-            patch.object(self.stitcher, '_match_translation', return_value=None),
-            patch.object(self.stitcher, '_match_frames', return_value=None),
-        ):
-            ids = [self.stitcher.add_image(cv2.cvtColor(frame, cv2.COLOR_GRAY2BGR),
-                                          (1280, 720, index * 20, 0),
-                                          np.full((90, 160), 40 + index * 20, dtype=np.uint8))
-                   for index, frame in enumerate(frames)]
-            result, error = self.stitcher.stitch(ids)
+    def test_moving_camera_uses_texture_outside_smooth_crops(self):
+        scene = np.full((340, 1000), 145, dtype=np.uint8)
+        scene[:160] = cv2.cvtColor(self.scene[:160, :1000], cv2.COLOR_BGR2GRAY)
+        ids = []
+        for shift, x in ((0, 95), (180, 70), (360, 110)):
+            context = scene[:, shift:shift + 640].copy()
+            crop = cv2.cvtColor(context[170:320, x:x + 350], cv2.COLOR_GRAY2BGR)
+            ids.append(self.stitcher.add_image(crop, (640, 340, x, 170), context))
+        result, error = self.stitcher.stitch(ids)
         self.assertIsNotNone(result, error)
-        self.assertGreaterEqual(result.shape[1], 955)
-        self.assertLessEqual(result.shape[1], 980)
+        self.assertEqual(result.shape, (150, 725, 3))
+        self.assertTrue(np.all(result > 140))
+
+    def test_moving_camera_rejects_geometry_without_crop_overlap(self):
+        scene = np.full((340, 1040), 145, dtype=np.uint8)
+        scene[:160] = cv2.cvtColor(self.scene[:160, :1040], cv2.COLOR_BGR2GRAY)
+        ids = []
+        for shift in (0, 400):
+            context = scene[:, shift:shift + 640].copy()
+            crop = cv2.cvtColor(context[170:320, 95:445], cv2.COLOR_GRAY2BGR)
+            ids.append(self.stitcher.add_image(crop, (640, 340, 95, 170), context))
+        result, error = self.stitcher.stitch(ids)
+        self.assertIsNone(result)
+        self.assertIn('позициях 2.', error)
