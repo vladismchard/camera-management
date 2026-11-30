@@ -52,6 +52,24 @@ except Exception as e:
     autofocus = None
 
 
+def sample_focus():
+    while True:
+        try:
+            with focus_lock:
+                frame = camera.capture_single()
+                if frame is None:
+                    detector.clear_history()
+                else:
+                    detector.check_focus(crop_frame(frame, zoom_area))
+        except cv2.error:
+            logger.exception("Could not sample camera focus")
+        time.sleep(0.35)
+
+
+if camera is not None and detector is not None:
+    threading.Thread(target=sample_focus, daemon=True, name='focus-sampler').start()
+
+
 def _annotate_frame(frame, focus_info):
     """Добавляет аннотации фокуса на кадр"""
     annotated = frame.copy()
@@ -96,7 +114,7 @@ def generate_frames():
                 continue
             with focus_lock:
                 frame = crop_frame(frame, zoom_area)
-                focus_info = detector.check_focus(frame) if auto_focus_mode else None
+                focus_info = detector.last_check if auto_focus_mode else None
             annotated_frame = _annotate_frame(frame, focus_info) if focus_info else frame
             
             ret, buffer = cv2.imencode('.jpg', annotated_frame)
@@ -172,9 +190,10 @@ def capture():
 
         with focus_lock:
             height, width = frame.shape[:2]
+            full_frame = frame
             area = zoom_area
             frame = crop_frame(frame, area)
-            focus_info = detector.check_focus(frame)
+            focus_info = detector.check_focus(frame, sample=False)
         x, y = (area['x'], area['y']) if area and area['x'] < width and area['y'] < height else (0, 0)
 
         if not focus_info['is_focused']:
@@ -187,7 +206,9 @@ def capture():
                 'count': stitcher.get_count()
             })
 
-        frame_id = stitcher.add_image(frame, capture_area=(width, height, x, y))
+        reference = cv2.cvtColor(cv2.resize(full_frame, (160, 90), interpolation=cv2.INTER_AREA),
+                                 cv2.COLOR_BGR2GRAY)
+        frame_id = stitcher.add_image(frame, capture_area=(width, height, x, y), scene_reference=reference)
         count = stitcher.get_count()
         logger.info(f"Frame added, count={count}, variance={focus_info['variance']:.2f}")
 
@@ -308,9 +329,6 @@ def stitch():
     if not isinstance(data, dict):
         return jsonify({'error': 'Некорректный запрос склейки'}), 400
     frame_ids = data.get('frame_ids', stitcher.get_ids())
-    fixed_camera = data.get('fixed_camera', False)
-    if type(fixed_camera) is not bool:
-        return jsonify({'error': 'Некорректный режим склейки'}), 400
     if (not isinstance(frame_ids, list)
             or any(not isinstance(frame_id, str) for frame_id in frame_ids)
             or len(set(frame_ids)) != len(frame_ids)):
@@ -320,7 +338,7 @@ def stitch():
         return jsonify({'error': f'Нужно минимум 2 изображения, сейчас {count}'}), 400
 
     try:
-        stitched, result = stitcher.stitch(frame_ids=frame_ids, fixed_camera=fixed_camera)
+        stitched, result = stitcher.stitch(frame_ids=frame_ids)
     except KeyError:
         return jsonify({'error': 'Один из выбранных кадров уже удалён'}), 409
     except OSError as error:
@@ -445,7 +463,7 @@ def check_focus_manual():
         
         with focus_lock:
             frame = crop_frame(frame, zoom_area)
-            focus_info = detector.check_focus(frame)
+            focus_info = detector.check_focus(frame, sample=False)
         
         return jsonify({
             'status': 'success',

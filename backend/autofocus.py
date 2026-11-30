@@ -39,7 +39,7 @@ class AutoFocus:
             if frame is not None:
                 frame = crop_frame(frame, zoom_area)
 
-                focus_info = self.detector.check_focus(frame)
+                focus_info = self.detector.check_focus(frame, sample=False)
                 variance = focus_info['variance']
 
                 result = {

@@ -66,18 +66,20 @@ class ImageStitcherTests(unittest.TestCase):
         self.assertIn('позициях 2.', error)
         self.assertEqual(list(Path(self.output.name).glob('*.jpg')), [])
 
-    def test_fixed_camera_stitches_featureless_metal_from_capture_coordinates(self):
+    def test_unchanged_scene_stitches_featureless_metal_automatically(self):
         scene = np.full((229, 900, 3), 145, dtype=np.uint8)
-        ids = [self.stitcher.add_image(scene[:, x:x + 408], (900, 229, x, 0))
+        reference = np.full((90, 160), 145, dtype=np.uint8)
+        ids = [self.stitcher.add_image(scene[:, x:x + 408], (900, 229, x, 0), reference)
                for x in (492, 0, 250)]
-        result, error = self.stitcher.stitch(ids, fixed_camera=True)
+        result, error = self.stitcher.stitch(ids)
         self.assertIsNotNone(result, error)
         self.assertEqual(result.shape, scene.shape)
 
-    def test_fixed_camera_reports_gap_between_crops(self):
+    def test_unchanged_scene_reports_gap_between_crops(self):
         frame = np.full((200, 250, 3), 145, dtype=np.uint8)
-        ids = [self.stitcher.add_image(frame, (900, 200, x, 0)) for x in (0, 300)]
-        result, error = self.stitcher.stitch(ids, fixed_camera=True)
+        reference = np.full((90, 160), 145, dtype=np.uint8)
+        ids = [self.stitcher.add_image(frame, (900, 200, x, 0), reference) for x in (0, 300)]
+        result, error = self.stitcher.stitch(ids)
         self.assertIsNone(result)
         self.assertIn('позициях 2.', error)
 
@@ -93,7 +95,11 @@ class ImageStitcherTests(unittest.TestCase):
             patch.object(self.stitcher, '_match_translation', return_value=None),
             patch.object(self.stitcher, '_match_frames', return_value=None),
         ):
-            result, error = self.stitch([cv2.cvtColor(frame, cv2.COLOR_GRAY2BGR) for frame in frames])
+            ids = [self.stitcher.add_image(cv2.cvtColor(frame, cv2.COLOR_GRAY2BGR),
+                                          (1280, 720, index * 20, 0),
+                                          np.full((90, 160), 40 + index * 20, dtype=np.uint8))
+                   for index, frame in enumerate(frames)]
+            result, error = self.stitcher.stitch(ids)
         self.assertIsNotNone(result, error)
         self.assertGreaterEqual(result.shape[1], 955)
         self.assertLessEqual(result.shape[1], 980)

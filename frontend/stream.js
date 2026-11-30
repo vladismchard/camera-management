@@ -6,6 +6,7 @@ class CameraWorkbench {
         this.excluded = new Set();
         this.cameraFrame = 0;
         this.framesReady = false;
+        this.focusPending = true;
 
         const ui = this.ui;
         ui.retryCamera.addEventListener('click', () => this.connectCamera());
@@ -68,6 +69,7 @@ class CameraWorkbench {
                 this.zoom = new StreamZoom(ui.stream, this.apiUrl, dimensions, area, (busy, error) => {
                     this.cameraFrame++;
                     this.zoomBusy = busy;
+                    this.focusPending = true;
                     this.zoomLabel();
                     this.showFocus();
                     ui.cameraMessage.textContent = error || '';
@@ -89,6 +91,7 @@ class CameraWorkbench {
     cameraOffline() {
         this.cameraFrame++;
         this.cameraReady = false;
+        this.focusPending = true;
         this.ui.stream.hidden = true;
         this.ui.retryCamera.hidden = false;
         this.ui.cameraState.textContent = 'Недоступна';
@@ -107,7 +110,7 @@ class CameraWorkbench {
         for (const button of [ui.zoomIn, ui.zoomOut, ui.zoomReset]) button.disabled = !cameraAvailable;
         const focusAvailable = cameraAvailable && !this.zoomBusy && !this.settingsBusy;
         if (ui.checkFocusBtn) ui.checkFocusBtn.disabled = !focusAvailable;
-        ui.captureBtn.disabled = !focusAvailable || !this.framesReady || this.editingFrames;
+        ui.captureBtn.disabled = !focusAvailable || this.focusPending || !this.framesReady || this.editingFrames;
         if (this.zoom) this.zoom.locked = !cameraAvailable;
         ui.clearFrames.disabled = !this.frames.length || this.inspecting || this.editingFrames;
         if (ui.stitchBtn) ui.stitchBtn.disabled = this.stitching || this.editingFrames || this.selectedFrames().length < 2;
@@ -178,6 +181,7 @@ class CameraWorkbench {
     async saveFocusSettings(path, body) {
         this.setSettingsBusy(true);
         this.cameraFrame++;
+        this.focusPending = true;
         try {
             await this.request(path, 'POST', body);
             this.showFocus();
@@ -195,19 +199,27 @@ class CameraWorkbench {
     }
 
     async pollFocus() {
-        const liveCheck = !this.ui.checkFocusBtn || this.autoThreshold;
-        if ((!liveCheck && !this.ui.autoFocusMode.checked) || !this.cameraReady || this.zoomBusy
-            || this.inspecting || this.settingsBusy || this.polling) return;
+        if (!this.cameraReady || this.zoomBusy || this.inspecting || this.settingsBusy || this.polling) return;
         this.polling = true;
         const frame = this.cameraFrame;
         try {
-            const data = liveCheck ? await this.request('/focus/check', 'POST') : await this.request('/metrics');
-            if (frame === this.cameraFrame && (liveCheck || data.history_size)) {
-                this.showFocus(data.is_focused, liveCheck ? data.variance : data.current_variance,
-                    data.adaptive_threshold, data.calibrating);
+            const data = await this.request('/metrics');
+            if (frame !== this.cameraFrame) return;
+            this.focusPending = data.calibrating || !data.history_size;
+            if (data.auto_threshold !== this.autoThreshold && this.ui.autoThresholdMode) {
+                this.autoThreshold = data.auto_threshold;
+                this.ui.autoThresholdMode.checked = data.auto_threshold;
+                this.setSettingsBusy(false);
             }
+            this.showFocus(data.history_size ? data.is_focused : undefined,
+                data.history_size ? data.current_variance : undefined, data.adaptive_threshold, data.calibrating);
+            this.updateButtons();
         } catch {
-            if (frame === this.cameraFrame) this.showFocus();
+            if (frame === this.cameraFrame) {
+                this.focusPending = true;
+                this.showFocus();
+                this.updateButtons();
+            }
         } finally {
             this.polling = false;
         }
@@ -344,10 +356,7 @@ class CameraWorkbench {
         ui.downloadResult.hidden = true;
         ui.stitchMessage.textContent = 'Склейка…';
         try {
-            const data = await this.request('/stitch', 'POST', {
-                frame_ids: frameIds,
-                fixed_camera: ui.fixedCamera.checked
-            });
+            const data = await this.request('/stitch', 'POST', { frame_ids: frameIds });
             const image = this.apiUrl + '/stitched/' + encodeURIComponent(data.filename);
             ui.stitchedResult.src = image;
             ui.stitchedResult.hidden = false;
